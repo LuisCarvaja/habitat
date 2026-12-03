@@ -16,7 +16,9 @@
 
 use habitat_core::history::{History, Record};
 use habitat_core::{CoreError, LifecycleState, LogEntry};
+use habitat_minds::{Mind, MindError, ModelRequest, ModelResponse};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 /// What kind of action a step performs. It decides how the step is resumed.
@@ -37,19 +39,27 @@ pub enum Outcome {
     Executed(Value),
     /// The result was read from the log; the action did not run again.
     Replayed(Value),
+    /// The step had been started and interrupted; the action ran again with
+    /// [`StepContext::resumed`] set, and its result was recorded.
+    Resumed(Value),
 }
 
 impl Outcome {
     /// The step's result, wherever it came from.
     pub fn value(&self) -> &Value {
         match self {
-            Outcome::Executed(v) | Outcome::Replayed(v) => v,
+            Outcome::Executed(v) | Outcome::Replayed(v) | Outcome::Resumed(v) => v,
         }
     }
 
     /// True if the result came from the log.
     pub fn was_replayed(&self) -> bool {
         matches!(self, Outcome::Replayed(_))
+    }
+
+    /// True if the step had been interrupted and ran again.
+    pub fn was_resumed(&self) -> bool {
+        matches!(self, Outcome::Resumed(_))
     }
 }
 
@@ -81,6 +91,22 @@ pub enum RunError {
         /// Error reported by the action.
         message: String,
     },
+    /// The model step could not be completed.
+    #[error("step {step}: {source}")]
+    Mind {
+        /// Step number.
+        step: u64,
+        /// Error from the mind.
+        source: MindError,
+    },
+    /// The agent has spent its budget. Raise the budget or retire the agent.
+    #[error("budget exhausted: spent ${spent:.4} of ${budget:.2}")]
+    BudgetExhausted {
+        /// Dollars spent on models so far.
+        spent: f64,
+        /// The agent's budget.
+        budget: f64,
+    },
     /// The agent asked for a different action than the one recorded for this
     /// step. Replaying would give it a result that does not match.
     #[error(
@@ -100,6 +126,8 @@ pub enum RunError {
 struct Committed {
     tool: String,
     result: Value,
+    /// Digest of the model request, for model steps.
+    digest: Option<String>,
 }
 
 /// Runs steps for one agent, recording each in its history.
@@ -109,6 +137,8 @@ pub struct Runner {
     agent_id: String,
     committed: HashMap<u64, Committed>,
     pending: HashSet<u64>,
+    budget_usd: f64,
+    spent_usd: f64,
 }
 
 impl Runner {
@@ -122,6 +152,11 @@ impl Runner {
             });
         }
         let (committed, pending) = index(&history.records()?);
+        let spent_usd = committed
+            .values()
+            .filter(|c| c.digest.is_some())
+            .filter_map(|c| c.result["cost_usd"].as_f64())
+            .sum();
         if manifest.state != LifecycleState::Working {
             history.set_state(LifecycleState::Working)?;
         }
@@ -130,6 +165,8 @@ impl Runner {
             agent_id: manifest.agent_id.0,
             committed,
             pending,
+            budget_usd: manifest.limits.budget_usd,
+            spent_usd,
         })
     }
 
@@ -138,9 +175,100 @@ impl Runner {
         self.committed.keys().copied().max()
     }
 
+    /// Steps that were started but have no recorded result, in order.
+    pub fn interrupted_steps(&self) -> Vec<u64> {
+        let mut steps: Vec<u64> = self.pending.iter().copied().collect();
+        steps.sort_unstable();
+        steps
+    }
+
+    /// Dollars spent on models, from answers whose cost is known.
+    pub fn spent_usd(&self) -> f64 {
+        self.spent_usd
+    }
+
     /// The history this runner writes to.
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// Asks a mind, or replays its recorded answer.
+    ///
+    /// The request's digest is recorded with the answer. On replay the mind
+    /// may be different (minds are swappable), but the request must be the
+    /// same: a changed prompt is a divergence. Before calling, the runner
+    /// checks the budget.
+    pub fn model_step(
+        &mut self,
+        step: u64,
+        mind: &dyn Mind,
+        description: &str,
+        request: &ModelRequest,
+    ) -> Result<(Outcome, ModelResponse), RunError> {
+        let digest = request_digest(request);
+        if let Some(done) = self.committed.get(&step) {
+            if done.digest.as_deref() != Some(digest.as_str()) {
+                return Err(RunError::Divergence {
+                    step,
+                    recorded: format!("{} (request {})", done.tool, short(done.digest.as_deref())),
+                    requested: format!("{} (request {})", mind.spec(), short(Some(&digest))),
+                });
+            }
+            let response = parse_response(step, &done.result)?;
+            return Ok((Outcome::Replayed(done.result.clone()), response));
+        }
+        if self.spent_usd >= self.budget_usd {
+            return Err(RunError::BudgetExhausted {
+                spent: self.spent_usd,
+                budget: self.budget_usd,
+            });
+        }
+
+        let resumed = self.begin(step, description)?;
+        let response = mind
+            .complete(request)
+            .map_err(|source| RunError::Mind { step, source })?;
+        let result = serde_json::to_value(&response).expect("a response serializes");
+        self.history.append(LogEntry::ModelCall {
+            step,
+            mind: mind.spec().to_owned(),
+            request_digest: digest.clone(),
+            response: result.clone(),
+        })?;
+        self.spent_usd += response.cost_usd.unwrap_or(0.0);
+        self.commit(step, mind.spec(), result.clone(), Some(digest));
+        let outcome = if resumed {
+            Outcome::Resumed(result)
+        } else {
+            Outcome::Executed(result)
+        };
+        Ok((outcome, response))
+    }
+
+    /// Writes the intent unless the step was already started. Returns whether
+    /// it had been started (and is now being resumed).
+    fn begin(&mut self, step: u64, description: &str) -> Result<bool, RunError> {
+        let resumed = self.pending.contains(&step);
+        if !resumed {
+            self.history.append(LogEntry::StepIntent {
+                step,
+                description: description.to_owned(),
+            })?;
+            self.pending.insert(step);
+        }
+        Ok(resumed)
+    }
+
+    fn commit(&mut self, step: u64, tool: &str, result: Value, digest: Option<String>) {
+        self.pending.remove(&step);
+        self.committed.insert(
+            step,
+            Committed {
+                tool: tool.to_owned(),
+                result,
+                digest,
+            },
+        );
     }
 
     /// Runs one step, or replays it if its result is already in the log.
@@ -169,14 +297,7 @@ impl Runner {
             return Ok(Outcome::Replayed(done.result.clone()));
         }
 
-        let resumed = self.pending.contains(&step);
-        if !resumed {
-            self.history.append(LogEntry::StepIntent {
-                step,
-                description: description.to_owned(),
-            })?;
-            self.pending.insert(step);
-        }
+        let resumed = self.begin(step, description)?;
 
         let ctx = StepContext {
             step,
@@ -185,6 +306,7 @@ impl Runner {
         };
         let result = run(&ctx).map_err(|message| RunError::StepFailed { step, message })?;
 
+        let digest = matches!(effect, Effect::Model).then(String::new);
         let entry = match effect {
             Effect::Model => LogEntry::ModelCall {
                 step,
@@ -200,15 +322,12 @@ impl Runner {
             },
         };
         self.history.append(entry)?;
-        self.pending.remove(&step);
-        self.committed.insert(
-            step,
-            Committed {
-                tool: tool.to_owned(),
-                result: result.clone(),
-            },
-        );
-        Ok(Outcome::Executed(result))
+        self.commit(step, tool, result.clone(), digest);
+        Ok(if resumed {
+            Outcome::Resumed(result)
+        } else {
+            Outcome::Executed(result)
+        })
     }
 }
 
@@ -231,14 +350,15 @@ fn index(records: &[Record]) -> (HashMap<u64, Committed>, HashSet<u64>) {
                     Committed {
                         tool: tool.clone(),
                         result: result.clone(),
+                        digest: None,
                     },
                 );
             }
             LogEntry::ModelCall {
                 step,
                 mind,
+                request_digest,
                 response,
-                ..
             } => {
                 pending.remove(step);
                 committed.insert(
@@ -246,6 +366,7 @@ fn index(records: &[Record]) -> (HashMap<u64, Committed>, HashSet<u64>) {
                     Committed {
                         tool: mind.clone(),
                         result: response.clone(),
+                        digest: Some(request_digest.clone()),
                     },
                 );
             }
@@ -253,6 +374,28 @@ fn index(records: &[Record]) -> (HashMap<u64, Committed>, HashSet<u64>) {
         }
     }
     (committed, pending)
+}
+
+/// SHA-256 of the request, as `sha256:<hex>`.
+pub fn request_digest(request: &ModelRequest) -> String {
+    let bytes = serde_json::to_vec(request).expect("a request serializes");
+    let hash = Sha256::digest(&bytes);
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+fn short(digest: Option<&str>) -> String {
+    match digest {
+        Some(d) if !d.is_empty() => d.chars().take(19).collect(),
+        _ => "unknown".into(),
+    }
+}
+
+fn parse_response(step: u64, value: &Value) -> Result<ModelResponse, RunError> {
+    serde_json::from_value(value.clone()).map_err(|e| RunError::StepFailed {
+        step,
+        message: format!("recorded model answer cannot be read: {e}"),
+    })
 }
 
 /// Returns the number of the last step that has a recorded result, if any.
@@ -343,13 +486,16 @@ mod tests {
         assert!(matches!(failed, Err(RunError::StepFailed { step: 1, .. })));
 
         let mut runner = reopen(root.path());
+        assert_eq!(runner.interrupted_steps(), vec![1]);
         let seen = std::cell::RefCell::new(None);
-        runner
+        let outcome = runner
             .step(1, "email.send", Effect::External, "send", |ctx| {
                 *seen.borrow_mut() = Some(ctx.clone());
                 Ok(json!({"sent": true}))
             })
             .unwrap();
+        assert!(outcome.was_resumed());
+        assert!(runner.interrupted_steps().is_empty());
         let ctx = seen.into_inner().unwrap();
         assert!(ctx.resumed, "the tool must know it may have run before");
         assert!(ctx.idempotency_key.ends_with(":1:email.send"));
@@ -388,5 +534,124 @@ mod tests {
             runner.history().manifest().unwrap().state,
             LifecycleState::Working
         );
+    }
+
+    /// A mind that answers with fixed text and cost, and counts its calls.
+    struct FakeMind {
+        spec: &'static str,
+        cost: f64,
+        calls: Cell<u32>,
+    }
+
+    impl FakeMind {
+        fn new(spec: &'static str, cost: f64) -> Self {
+            Self {
+                spec,
+                cost,
+                calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl Mind for FakeMind {
+        fn spec(&self) -> &str {
+            self.spec
+        }
+        fn complete(&self, _: &ModelRequest) -> Result<ModelResponse, MindError> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(ModelResponse {
+                text: format!("answer from {}", self.spec),
+                model: self.spec.into(),
+                usage: habitat_minds::Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                },
+                cost_usd: Some(self.cost),
+            })
+        }
+    }
+
+    fn ask(text: &str) -> ModelRequest {
+        ModelRequest {
+            system: None,
+            messages: vec![habitat_minds::Message::user(text)],
+            max_tokens: 100,
+        }
+    }
+
+    #[test]
+    fn model_steps_record_the_request_digest_and_cost() {
+        let root = tempfile::tempdir().unwrap();
+        let mind = FakeMind::new("anthropic/a", 0.25);
+        let mut runner = Runner::new(new_agent(root.path())).unwrap();
+        let (outcome, answer) = runner.model_step(1, &mind, "plan", &ask("plan")).unwrap();
+        assert!(matches!(outcome, Outcome::Executed(_)));
+        assert_eq!(answer.text, "answer from anthropic/a");
+        assert_eq!(runner.spent_usd(), 0.25);
+
+        let records = runner.history().records().unwrap();
+        let LogEntry::ModelCall { request_digest, .. } = &records.last().unwrap().entry else {
+            panic!("expected a model call");
+        };
+        assert_eq!(request_digest, &request_digest_of("plan"));
+        assert_eq!(reopen(root.path()).spent_usd(), 0.25);
+    }
+
+    fn request_digest_of(text: &str) -> String {
+        request_digest(&ask(text))
+    }
+
+    #[test]
+    fn a_new_mind_replays_recorded_answers() {
+        let root = tempfile::tempdir().unwrap();
+        let claude = FakeMind::new("anthropic/a", 0.1);
+        Runner::new(new_agent(root.path()))
+            .unwrap()
+            .model_step(1, &claude, "plan", &ask("plan"))
+            .unwrap();
+
+        let local = FakeMind::new("ollama/b", 0.0);
+        let (outcome, answer) = reopen(root.path())
+            .model_step(1, &local, "plan", &ask("plan"))
+            .unwrap();
+        assert!(outcome.was_replayed());
+        assert_eq!(answer.text, "answer from anthropic/a");
+        assert_eq!(local.calls.get(), 0);
+    }
+
+    #[test]
+    fn a_changed_prompt_is_a_divergence() {
+        let root = tempfile::tempdir().unwrap();
+        let mind = FakeMind::new("anthropic/a", 0.1);
+        let mut runner = Runner::new(new_agent(root.path())).unwrap();
+        runner.model_step(1, &mind, "plan", &ask("plan A")).unwrap();
+        let err = runner
+            .model_step(1, &mind, "plan", &ask("plan B"))
+            .unwrap_err();
+        assert!(matches!(err, RunError::Divergence { step: 1, .. }));
+    }
+
+    #[test]
+    fn the_budget_stops_new_model_calls_but_not_replays() {
+        let root = tempfile::tempdir().unwrap();
+        let mind = FakeMind::new("anthropic/a", 0.6);
+        let mut runner = Runner::new(new_agent(root.path())).unwrap();
+        runner.model_step(1, &mind, "one", &ask("one")).unwrap();
+        runner.model_step(2, &mind, "two", &ask("two")).unwrap();
+        let err = runner
+            .model_step(3, &mind, "three", &ask("three"))
+            .unwrap_err();
+        assert!(matches!(err, RunError::BudgetExhausted { .. }));
+        assert_eq!(mind.calls.get(), 2);
+
+        let mut runner = reopen(root.path());
+        assert!(
+            runner
+                .model_step(1, &mind, "one", &ask("one"))
+                .unwrap()
+                .0
+                .was_replayed()
+        );
+        assert!(runner.model_step(3, &mind, "three", &ask("three")).is_err());
     }
 }

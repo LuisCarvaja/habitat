@@ -62,7 +62,7 @@ adapters for frameworks such as the Claude Agent SDK and LangGraph.
 - [ ] Local body: microVM with a shell and headless Chromium
 - [ ] Remote body: any Linux server over SSH
 - [ ] `create`, `run`, `move`, `sleep`, `retire`
-- [ ] Minds: Anthropic API, OpenAI-compatible APIs, Ollama
+- [x] Minds: Anthropic, OpenAI, OpenRouter, Fireworks, Ollama and any OpenAI-compatible API (text in, text out; tool use next)
 - [ ] Egress broker with secret injection and per-domain logging
 - [ ] Claude Agent SDK adapter
 
@@ -75,6 +75,7 @@ experimental.
 crates/
   core/      history types: log, goal, lifecycle, secret references
   runtime/   runs an agent in a body and resumes it from its log
+  minds/     model adapters: Anthropic, OpenAI, OpenRouter, Fireworks, Ollama
   bodies/    body adapters and capability manifests
   broker/    egress policy and secret resolution
   cli/       the `habitat` command (published as `habitat-ai`)

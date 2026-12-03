@@ -4,6 +4,7 @@
 //! Run it, kill it with `--crash-after` or `--crash-during`, then run it again
 //! and watch it continue from where it stopped.
 
+use habitat_minds::{Message, Mind, MindError, ModelRequest, ModelResponse};
 use habitat_runtime::{Effect, Outcome, RunError, Runner, StepContext};
 use serde_json::{Value, json};
 use std::fs;
@@ -12,7 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 /// Options for the demo run.
-pub struct DemoOptions {
+pub struct DemoOptions<'a> {
+    /// A real mind for the summary in step 5. Without it, the summary is simulated.
+    pub mind: Option<&'a dyn Mind>,
     /// Exit right after this step is recorded.
     pub crash_after: Option<u64>,
     /// Exit in the middle of this step: after its intent, before its result.
@@ -25,13 +28,23 @@ const SUPPLIERS: [&str; 4] = ["acme", "globex", "initech", "umbrella"];
 const CRASH_EXIT_CODE: i32 = 137;
 
 /// Runs the demo plan for the agent held by `runner`.
-pub fn run(runner: &mut Runner, options: &DemoOptions) -> Result<(), RunError> {
+pub fn run(runner: &mut Runner, options: &DemoOptions<'_>) -> Result<(), RunError> {
     let workspace = runner.history().dir().join("workspace");
     let delay = options.delay;
     let crash_during = options.crash_during;
 
-    if let Some(step) = runner.last_committed_step() {
-        println!("Resuming: steps 1 to {step} are already in the log.\n");
+    let last = runner.last_committed_step();
+    let interrupted = runner.interrupted_steps();
+    if let Some(step) = last {
+        println!("Resuming: steps 1 to {step} are already in the log and will be replayed.");
+    }
+    for step in &interrupted {
+        println!(
+            "Step {step} was interrupted: it runs again (an external tool first checks whether it already acted)."
+        );
+    }
+    if last.is_some() || !interrupted.is_empty() {
+        println!();
     }
 
     let mut prices = Vec::new();
@@ -58,23 +71,52 @@ pub fn run(runner: &mut Runner, options: &DemoOptions) -> Result<(), RunError> {
     }
 
     let step = 5;
-    let outcome = runner.step(
-        step,
-        "demo/mind",
-        Effect::Model,
-        "summarize the prices",
-        |ctx| {
-            act(ctx, delay, crash_during);
-            Ok(json!(summarize(&prices)))
-        },
-    )?;
-    report(
-        step,
-        "demo/mind",
-        &outcome,
-        outcome.value().as_str().unwrap_or(""),
-    );
-    let summary = outcome.value().as_str().unwrap_or_default().to_owned();
+    let summary = match options.mind {
+        Some(mind) => {
+            let mind = Paced {
+                inner: mind,
+                delay,
+                crash: crash_during == Some(step),
+            };
+            let (outcome, answer) = runner.model_step(
+                step,
+                &mind,
+                "summarize the prices",
+                &summary_request(&prices),
+            )?;
+            let cost = match answer.cost_usd {
+                Some(c) => format!("${c:.4}"),
+                None => "cost unknown".into(),
+            };
+            let tokens = answer.usage.input_tokens + answer.usage.output_tokens;
+            report(
+                step,
+                mind.spec(),
+                &outcome,
+                &format!("{} ({tokens} tokens, {cost})", first_line(&answer.text)),
+            );
+            answer.text
+        }
+        None => {
+            let outcome = runner.step(
+                step,
+                "demo/mind",
+                Effect::Model,
+                "summarize the prices",
+                |ctx| {
+                    act(ctx, delay, crash_during);
+                    Ok(json!(summarize(&prices)))
+                },
+            )?;
+            report(
+                step,
+                "demo/mind",
+                &outcome,
+                outcome.value().as_str().unwrap_or(""),
+            );
+            outcome.value().as_str().unwrap_or_default().to_owned()
+        }
+    };
     maybe_crash(step, options.crash_after);
 
     let step = 6;
@@ -85,47 +127,130 @@ pub fn run(runner: &mut Runner, options: &DemoOptions) -> Result<(), RunError> {
         Effect::External,
         "write the weekly report",
         |ctx| {
-            act(ctx, delay, crash_during);
-            write_report_once(ctx, &report_path, &summary)
+            thread::sleep(delay);
+            let result = write_report_once(ctx, &report_path, &summary)?;
+            // Crash after the file is written but before the result is
+            // recorded: the hardest case, where the effect already happened.
+            crash_mid_step(
+                ctx.step,
+                crash_during,
+                "after writing the report, before recording it",
+            );
+            Ok(result)
         },
     )?;
-    report(
-        step,
-        "report.write",
-        &outcome,
-        &report_path.display().to_string(),
-    );
+    let detail = if outcome.value()["already_written"] == json!(true) {
+        format!(
+            "{} (already written before the crash; not written again)",
+            report_path.display()
+        )
+    } else {
+        report_path.display().to_string()
+    };
+    report(step, "report.write", &outcome, &detail);
     maybe_crash(step, options.crash_after);
 
     println!(
         "\nAll 6 steps are recorded. Run it again: every step will be replayed, none executed."
     );
+    if options.mind.is_some() {
+        println!("Spent on models so far: ${:.4}.", runner.spent_usd());
+    }
     Ok(())
 }
 
 /// Simulates the work of a step, and a crash in the middle of it if asked.
 fn act(ctx: &StepContext, delay: Duration, crash_during: Option<u64>) {
     thread::sleep(delay);
-    if crash_during == Some(ctx.step) {
-        println!("  !  simulating a crash in the middle of step {}", ctx.step);
-        std::process::exit(CRASH_EXIT_CODE);
+    crash_mid_step(ctx.step, crash_during, "in the middle of it");
+}
+
+fn crash_mid_step(step: u64, crash_during: Option<u64>, when: &str) {
+    if crash_during == Some(step) {
+        crash(&format!("step {step}, {when}"));
     }
 }
 
 fn maybe_crash(step: u64, crash_after: Option<u64>) {
     if crash_after == Some(step) {
-        println!("  !  simulating a crash right after step {step}");
-        std::process::exit(CRASH_EXIT_CODE);
+        crash(&format!("right after step {step}"));
     }
 }
 
+/// Ends the process abruptly, like a `kill -9` or a lost machine.
+fn crash(when: &str) -> ! {
+    println!("  !  simulated crash: {when}");
+    println!("     The process now exits with code {CRASH_EXIT_CODE} on purpose.");
+    println!("     If you used `cargo run`, cargo reports that as an error: that is expected.");
+    println!("     Run the same command without --crash-* to resume.");
+    std::process::exit(CRASH_EXIT_CODE);
+}
+
 fn report(step: u64, tool: &str, outcome: &Outcome, detail: &str) {
-    let how = if outcome.was_replayed() {
-        "replayed"
-    } else {
-        "executed"
+    let how = match outcome {
+        Outcome::Replayed(_) => "replayed",
+        Outcome::Resumed(_) => "resumed",
+        Outcome::Executed(_) => "executed",
     };
-    println!("  step {step}  {tool:<13} {how:<9} {detail}");
+    println!("  step {step}  {tool:<16} {how:<9} {detail}");
+}
+
+/// Wraps a real mind to pause before it is called, and to crash while
+/// waiting for its answer when asked.
+struct Paced<'a> {
+    inner: &'a dyn Mind,
+    delay: Duration,
+    crash: bool,
+}
+
+impl Mind for Paced<'_> {
+    fn spec(&self) -> &str {
+        self.inner.spec()
+    }
+
+    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, MindError> {
+        thread::sleep(self.delay);
+        if self.crash {
+            crash("step 5, while waiting for the model's answer");
+        }
+        self.inner.complete(request)
+    }
+}
+
+/// The prompt for a real mind. It must not change between runs, or the
+/// recorded answer would no longer match (a divergence).
+fn summary_request(prices: &[Value]) -> ModelRequest {
+    let lines: Vec<String> = prices
+        .iter()
+        .map(|p| {
+            format!(
+                "- {}: ${}",
+                p["supplier"].as_str().unwrap_or("?"),
+                p["price_usd"]
+            )
+        })
+        .collect();
+    ModelRequest {
+        system: Some("You write short, plain business summaries.".into()),
+        messages: vec![Message::user(format!(
+            "Weekly prices for the same part from four suppliers:\n{}\n\nIn two sentences, say which supplier is cheapest and how much more the most expensive one costs.",
+            lines.join("\n")
+        ))],
+        max_tokens: 200,
+    }
+}
+
+fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    if line.chars().count() > 70 {
+        format!("{}...", line.chars().take(70).collect::<String>())
+    } else {
+        line.to_owned()
+    }
 }
 
 fn summarize(prices: &[Value]) -> String {

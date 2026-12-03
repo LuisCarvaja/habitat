@@ -68,8 +68,8 @@ updated manifest). A retired agent cannot be run.
 ```powershell
 habitat create demo --goal "Weekly supplier price report" --done "report written"
 habitat run demo --demo --crash-after 2     # dies right after step 2
-habitat run demo --demo --crash-during 6    # resumes at 3, dies in the middle of step 6
-habitat run demo --demo                     # resumes at 6 and finishes
+habitat run demo --demo --crash-during 6    # runs 3 to 5, writes the report, dies before recording step 6
+habitat run demo --demo                     # resumes step 6: finds the report already written, does not write it again
 habitat run demo --demo                     # everything replays, nothing runs
 habitat log demo
 ```
@@ -78,10 +78,12 @@ The demo plan has six steps: four price fetches (`Read`), one summary
 (`Model`, simulated) and writing `workspace/report.md` (`External`, guarded by
 its idempotency key).
 
+The runner reports each step as `executed`, `replayed` or `resumed`. A simulated
+crash exits with code 137, like a killed process; when run through `cargo run`,
+cargo prints that as an error, which is expected.
+
 ## Not built yet
 
-- `request_digest` on model calls is empty. It will hold a hash of the prompt
-  so a changed prompt is detected as divergence.
-- Budget tracking per step.
-- Real minds (Anthropic, OpenAI-compatible, Ollama) and real tools.
+- Real tools (today only the demo's simulated ones). Model steps are covered
+  in [minds.md](minds.md).
 - Running steps inside a body (microVM); today they run in the CLI process.

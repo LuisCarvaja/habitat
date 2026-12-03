@@ -6,6 +6,8 @@
 
 mod demo;
 
+use habitat_minds::{HttpMind, Mind, Pricing};
+
 use clap::{Parser, Subcommand};
 use habitat_core::history::{History, Record};
 use habitat_core::{CoreError, Goal, Limits, LogEntry};
@@ -69,9 +71,17 @@ enum Command {
         /// Body to run in, for example `local` or an SSH host.
         #[arg(long, default_value = "local")]
         body: String,
-        /// Model to think with, for example `anthropic/claude` or `ollama/qwen`.
+        /// Model to think with: `anthropic/<model>`, `openai/<model>`,
+        /// `openrouter/<vendor>/<model>`, `fireworks/<model>` or `ollama/<model>`.
+        /// With --demo, it writes the summary in step 5 instead of the simulated one.
         #[arg(long)]
         mind: Option<String>,
+        /// Price of the mind's input, in US dollars per million tokens. Used for the budget.
+        #[arg(long, value_name = "USD", requires = "price_out")]
+        price_in: Option<f64>,
+        /// Price of the mind's output, in US dollars per million tokens. Used for the budget.
+        #[arg(long, value_name = "USD", requires = "price_in")]
+        price_out: Option<f64>,
         /// Run the built-in demo plan (simulated, no model or network needed).
         #[arg(long)]
         demo: bool,
@@ -189,6 +199,9 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
         }
         Command::Run {
             name,
+            mind,
+            price_in,
+            price_out,
             demo,
             crash_after,
             crash_during,
@@ -201,11 +214,30 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 );
                 return Ok(ExitCode::from(2));
             }
+            let mind = match mind {
+                Some(spec) => {
+                    let mut mind = HttpMind::from_spec(&spec)?;
+                    if let (Some(input), Some(output)) = (price_in, price_out) {
+                        mind = mind.with_pricing(Pricing {
+                            input_per_mtok: input,
+                            output_per_mtok: output,
+                        });
+                    }
+                    if mind.pricing().is_none() && !mind.reports_cost() {
+                        eprintln!(
+                            "note: no price for {spec}; its cost will not count toward the budget. Pass --price-in and --price-out."
+                        );
+                    }
+                    Some(mind)
+                }
+                None => None,
+            };
             let mut runner = Runner::new(History::open(root, &name)?)?;
             let options = demo::DemoOptions {
                 crash_after,
                 crash_during,
                 delay: Duration::from_millis(delay_ms),
+                mind: mind.as_ref().map(|m| m as &dyn Mind),
             };
             demo::run(&mut runner, &options)?;
         }
