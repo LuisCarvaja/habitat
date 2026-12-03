@@ -1,0 +1,137 @@
+//! Core types for Habitat AI.
+//!
+//! An agent is its **history**, not the machine it runs on. This crate defines the
+//! types that make up that history and travel with the agent between bodies:
+//! the goal and lifecycle, the append-only log, and references to secrets.
+//!
+//! The on-disk format is described in `spec/history-v0.md`. Everything here is
+//! pre-alpha and will change.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Version of the history format implemented by this crate.
+pub const HISTORY_FORMAT_VERSION: u32 = 0;
+
+/// Stable identifier of an agent. It never changes when the agent moves.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AgentId(pub String);
+
+impl fmt::Display for AgentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What the agent is for, and how we know it is finished.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Goal {
+    /// Plain-language objective.
+    pub objective: String,
+    /// Plain-language or checkable condition that marks the goal as done.
+    /// An agent cannot be created without one.
+    pub done_when: String,
+}
+
+/// Limits that keep an agent from running forever or spending without control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    /// Maximum spend on models and compute, in US dollars.
+    pub budget_usd: f64,
+    /// Maximum lifetime in days.
+    pub ttl_days: u32,
+}
+
+/// Where the agent is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecycleState {
+    /// Created, not yet running.
+    Born,
+    /// Running steps inside a body.
+    Working,
+    /// Waiting for an event or a time, holding no body.
+    Sleeping,
+    /// Being rehydrated into a different body.
+    Moving,
+    /// Goal met; legacy written, secrets revoked.
+    Retired,
+}
+
+/// A reference to a secret. The value never appears in the history; the broker
+/// resolves it at request time. Example: `secret://github/token`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SecretRef(pub String);
+
+impl SecretRef {
+    /// Builds a reference, checking that it uses the `secret://` scheme.
+    pub fn parse(s: &str) -> Result<Self, CoreError> {
+        if s.starts_with("secret://") && s.len() > "secret://".len() {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(CoreError::InvalidSecretRef(s.to_owned()))
+        }
+    }
+}
+
+/// One entry of the append-only log. Every step is written here before the
+/// agent continues, so a new body can resume from the last committed entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LogEntry {
+    /// The agent was created.
+    Born { goal: Goal, limits: Limits },
+    /// The agent intends to take a step; written before the step runs.
+    StepIntent { step: u64, description: String },
+    /// A model call and its recorded response. On resume the response is
+    /// read from here instead of calling the model again.
+    ModelCall {
+        step: u64,
+        mind: String,
+        request_digest: String,
+        response: serde_json::Value,
+    },
+    /// A tool call and its recorded result.
+    ToolCall {
+        step: u64,
+        tool: String,
+        idempotency_key: String,
+        result: serde_json::Value,
+    },
+    /// The agent changed body.
+    Moved { from_body: String, to_body: String },
+    /// The lifecycle state changed.
+    State { state: LifecycleState },
+}
+
+/// Errors from core types.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CoreError {
+    /// A secret reference did not use the `secret://` scheme.
+    #[error("invalid secret reference `{0}`: expected `secret://<provider>/<name>`")]
+    InvalidSecretRef(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_refs_must_use_the_scheme() {
+        assert!(SecretRef::parse("secret://github/token").is_ok());
+        assert!(SecretRef::parse("ghp_plaintext_token").is_err());
+        assert!(SecretRef::parse("secret://").is_err());
+    }
+
+    #[test]
+    fn log_entries_round_trip_as_tagged_json() {
+        let entry = LogEntry::StepIntent {
+            step: 1,
+            description: "collect supplier prices".into(),
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(json.contains("\"kind\":\"step_intent\""));
+        let back: LogEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, entry);
+    }
+}

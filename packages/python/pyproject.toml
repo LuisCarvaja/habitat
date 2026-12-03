@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "habitat-ai"
+version = "0.0.1"
+description = "Habitat AI: an open-source runtime for agents that outlive their machines. Pre-alpha placeholder."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+keywords = ["ai", "agents", "microvm", "sandbox", "runtime"]
+
+[project.urls]
+Homepage = "https://github.com/LuisCarvaja/habitat"
+Issues = "https://github.com/LuisCarvaja/habitat/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/habitat_ai"]

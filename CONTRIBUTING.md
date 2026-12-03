@@ -1,0 +1,54 @@
+# Contributing to Habitat AI
+
+Thanks for your interest. Habitat is pre-alpha, so the most valuable
+contributions right now are **feedback on the design** and **real use cases**.
+
+## Ways to help
+
+- **Tell us how you run agents today.** Open a [use case discussion](https://github.com/LuisCarvaja/habitat/discussions).
+- **Review the history format.** Comment on [spec/history-v0.md](spec/history-v0.md) through an issue or a pull request.
+- **Request an integration.** Use the "Integration request" issue template.
+- **Report bugs** once there is something to run.
+- **Send code.** Look for issues labeled `good first issue`.
+
+## Development setup
+
+You need Rust (stable, 1.85 or newer).
+
+```bash
+git clone https://github.com/LuisCarvaja/habitat
+cd habitat
+cargo build
+cargo test
+```
+
+Before opening a pull request:
+
+```bash
+cargo fmt --all
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Pull requests
+
+- Keep pull requests small and focused on one change.
+- Explain the *why* in the description; link the related issue.
+- Add or update tests for behavior changes.
+- Changes to the history format must update `spec/` in the same pull request.
+
+## Developer Certificate of Origin (DCO)
+
+We use the [Developer Certificate of Origin](https://developercertificate.org/)
+instead of a CLA. By signing off a commit you certify that you wrote it or have
+the right to submit it under the project's license. Sign off every commit:
+
+```bash
+git commit -s -m "Describe your change"
+```
+
+This adds a `Signed-off-by: Your Name <you@example.com>` line to the commit.
+
+## Code of conduct
+
+Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).

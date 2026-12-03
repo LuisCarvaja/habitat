@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Local agent state created during development
+/.habitat/
+
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+dist/
+
+# Node
+node_modules/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Secrets: never commit these
+.env
+.env.*
+!.env.example

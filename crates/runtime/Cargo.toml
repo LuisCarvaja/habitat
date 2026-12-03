@@ -1,0 +1,19 @@
+[package]
+name = "habitat-runtime"
+description = "Runtime for Habitat AI: runs an agent inside a body and resumes it from its log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+habitat-core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

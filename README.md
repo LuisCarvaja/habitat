@@ -1,0 +1,92 @@
+# Habitat AI
+
+**Agents that outlive their machines.**
+
+Habitat is an open-source runtime that lets any AI agent live in a portable
+history and move between your laptop, your own servers and any cloud, without
+losing its memory, its work or its sessions.
+
+> **Status: pre-alpha.** Nothing here is ready to use yet. We are designing in
+> the open. Read the [history format draft](spec/history-v0.md), open an issue,
+> or star the repo to follow along.
+
+## The idea
+
+An agent has three parts:
+
+| Part | What it is | In Habitat |
+| --- | --- | --- |
+| **Mind** | The model that thinks | Any API (Claude, OpenAI, OpenRouter) or a local model (Ollama, llama.cpp). Swappable per task. |
+| **Body** | Where the agent executes | An isolated microVM with a shell and a browser, on your laptop, a server or the cloud. Disposable. |
+| **History** | Who the agent is and what it has done | An append-only log, layered memory, identity and secret references. Encrypted, portable, and the only thing that persists. |
+
+Because the history lives apart from the body, an agent can:
+
+- **Survive** losing its machine and resume from its last step.
+- **Move** to a bigger body with one command and keep working.
+- **Sleep** for days without holding any compute, then wake on a schedule or event.
+- **Retire** when its goal is met, leaving a readable legacy and revoking its secrets.
+
+## What it will look like
+
+```bash
+npm i -g habitat-ai
+
+habitat create watcher \
+  --goal "Track prices of 40 suppliers and keep a weekly report" \
+  --done "report delivered 8 weeks in a row" \
+  --budget 30 --ttl-days 90
+
+habitat run watcher --body local --mind ollama/qwen
+habitat move watcher --to my-server        # resumes there, memory intact
+habitat sleep watcher --until "monday 08:00"
+habitat retire watcher
+```
+
+Bring the agent you already have: Habitat wraps any process (for example
+Claude Code in headless mode), and offers Python and TypeScript SDKs plus
+adapters for frameworks such as the Claude Agent SDK and LangGraph.
+
+## Design principles
+
+- **Neutral.** Runs on your machine, your servers or any cloud. Stores history in any S3-compatible bucket.
+- **Isolated by default.** Every body is a microVM. All network traffic goes through an egress broker with an allow-list.
+- **Secrets never touch the disk.** The history holds references like `secret://github/token`; the broker injects values per request.
+- **Bounded.** Every agent has a goal, a done condition, a budget and a lifetime.
+- **Open format.** The history format is a public, versioned spec so others can implement it.
+
+## Roadmap to v0.1 (developer preview)
+
+- [ ] History format v0: log, layered memory, identity, encrypted and versioned
+- [ ] Runner that resumes from the last committed step after losing its body
+- [ ] Local body: microVM with a shell and headless Chromium
+- [ ] Remote body: any Linux server over SSH
+- [ ] `create`, `run`, `move`, `sleep`, `retire`
+- [ ] Minds: Anthropic API, OpenAI-compatible APIs, Ollama
+- [ ] Egress broker with secret injection and per-domain logging
+- [ ] Claude Agent SDK adapter
+
+Platforms for v0.1: macOS on Apple Silicon and Linux with KVM. Windows 11 is
+experimental.
+
+## Repository layout
+
+```text
+crates/
+  core/      history types: log, goal, lifecycle, secret references
+  runtime/   runs an agent in a body and resumes it from its log
+  bodies/    body adapters and capability manifests
+  broker/    egress policy and secret resolution
+  cli/       the `habitat` command (published as `habitat-ai`)
+spec/        the history format specification
+packages/    npm and PyPI distribution packages
+```
+
+## Contributing
+
+We would love your feedback, especially if you already run long-lived agents.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: see [SECURITY.md](SECURITY.md).
+
+## License
+
+[Apache License 2.0](LICENSE)
