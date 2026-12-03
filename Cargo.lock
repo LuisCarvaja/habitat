@@ -103,10 +103,7 @@ name = "habitat-ai"
 version = "0.0.1"
 dependencies = [
  "clap",
- "habitat-bodies",
- "habitat-broker",
  "habitat-core",
- "habitat-runtime",
 ]
 
 [[package]]

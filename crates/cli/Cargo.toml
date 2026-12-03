@@ -9,7 +9,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 
 [[bin]]
@@ -18,9 +17,6 @@ path = "src/main.rs"
 
 [dependencies]
 habitat-core.workspace = true
-habitat-runtime.workspace = true
-habitat-bodies.workspace = true
-habitat-broker.workspace = true
 clap.workspace = true
 
 [lints]

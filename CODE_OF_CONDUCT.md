@@ -7,7 +7,7 @@ what is best for the community.
 ## Reporting
 
 If you experience or witness unacceptable behavior, contact the maintainer
-privately at **[ADD CONTACT EMAIL]**. All reports will be reviewed and handled
+privately at **luiscarvajalpallares@gmail.com**. All reports will be reviewed and handled
 confidentially.
 
 ## Scope

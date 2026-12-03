@@ -1,0 +1,30 @@
+name: Integration request
+description: Ask Habitat to work with a framework, model provider, storage or tool you use.
+labels: ["integration-request"]
+body:
+  - type: input
+    id: tool
+    attributes:
+      label: What should Habitat integrate with?
+      placeholder: e.g. LangGraph, OpenAI Agents SDK, Letta Code, Vault, GCS
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - Agent framework or harness
+        - Model provider
+        - Storage
+        - Secrets manager
+        - Observability
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: How would you use it?
+    validations:
+      required: true
