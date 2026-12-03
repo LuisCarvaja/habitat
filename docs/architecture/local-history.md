@@ -137,9 +137,11 @@ file was corrupted, and reading stops with an error instead of guessing.
 
 ## Not built yet
 
+The runner that executes and resumes steps is described in [runner.md](runner.md).
+
+
 | Piece | Planned for |
 | --- | --- |
-| Runner that executes steps and resumes from the last committed one | MVP week 2 |
 | Layered memory (`memory/`) | MVP week 2 |
 | Workspace snapshots by content hash (`workspace/`, `chunks/`) | MVP week 4 |
 | Encryption of the history | MVP week 4 |

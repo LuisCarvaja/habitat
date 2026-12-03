@@ -194,6 +194,7 @@ version = "0.0.1"
 dependencies = [
  "clap",
  "habitat-core",
+ "habitat-runtime",
  "serde_json",
  "tempfile",
 ]
@@ -230,6 +231,8 @@ version = "0.0.1"
 dependencies = [
  "habitat-core",
  "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

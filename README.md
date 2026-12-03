@@ -57,8 +57,8 @@ adapters for frameworks such as the Claude Agent SDK and LangGraph.
 
 ## Roadmap to v0.1 (developer preview)
 
-- [ ] History format v0: log, layered memory, identity, encrypted and versioned
-- [ ] Runner that resumes from the last committed step after losing its body
+- [ ] History format v0: log, layered memory, identity, encrypted and versioned (log and identity done)
+- [x] Runner that resumes from the last committed step after losing its body
 - [ ] Local body: microVM with a shell and headless Chromium
 - [ ] Remote body: any Linux server over SSH
 - [ ] `create`, `run`, `move`, `sleep`, `retire`

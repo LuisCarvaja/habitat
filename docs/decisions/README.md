@@ -38,3 +38,4 @@ What gets easier, what gets harder, and when we would revisit this.
 | --- | --- | --- |
 | [0001](0001-rust.md) | Rust for the core, daemon and CLI | Accepted |
 | [0002](0002-jsonl-log.md) | JSON Lines for the log | Proposed |
+| [0003](0003-resume-semantics.md) | Resume semantics: replay, re-run reads, check external effects | Proposed |

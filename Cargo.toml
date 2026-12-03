@@ -18,6 +18,7 @@ authors = ["Habitat AI contributors"]
 
 [workspace.dependencies]
 habitat-core = { path = "crates/core", version = "0.0.1" }
+habitat-runtime = { path = "crates/runtime", version = "0.0.1" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

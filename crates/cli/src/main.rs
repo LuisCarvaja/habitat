@@ -1,13 +1,19 @@
 //! `habitat`: command-line interface for Habitat AI.
 //!
 //! Pre-alpha. `create`, `list`, `status` and `log` work on a local history;
-//! `run`, `move`, `sleep` and `retire` are declared but not implemented yet.
+//! `run --demo` runs a simulated agent that can be crashed and resumed;
+//! `move`, `sleep` and `retire` are declared but not implemented yet.
+
+mod demo;
 
 use clap::{Parser, Subcommand};
 use habitat_core::history::{History, Record};
 use habitat_core::{CoreError, Goal, Limits, LogEntry};
+use habitat_runtime::Runner;
+use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 /// Agents that outlive their machines.
 #[derive(Debug, Parser)]
@@ -66,6 +72,18 @@ enum Command {
         /// Model to think with, for example `anthropic/claude` or `ollama/qwen`.
         #[arg(long)]
         mind: Option<String>,
+        /// Run the built-in demo plan (simulated, no model or network needed).
+        #[arg(long)]
+        demo: bool,
+        /// Demo only: exit right after this step is recorded.
+        #[arg(long, value_name = "STEP", requires = "demo")]
+        crash_after: Option<u64>,
+        /// Demo only: exit in the middle of this step, after its intent and before its result.
+        #[arg(long, value_name = "STEP", requires = "demo")]
+        crash_during: Option<u64>,
+        /// Demo only: pause before each executed step, in milliseconds.
+        #[arg(long, default_value_t = 400, value_name = "MS")]
+        delay_ms: u64,
     },
     /// Move an agent to another body; it resumes from its last step.
     Move {
@@ -108,7 +126,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, CoreError> {
+fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn Error>> {
     match command {
         Command::Create {
             name,
@@ -162,14 +180,35 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, CoreErr
                 if json {
                     match serde_json::to_string(&record) {
                         Ok(line) => println!("{line}"),
-                        Err(e) => return Err(CoreError::Corrupt(e.to_string())),
+                        Err(e) => return Err(CoreError::Corrupt(e.to_string()).into()),
                     }
                 } else {
                     println!("{}", summarize(&record));
                 }
             }
         }
-        Command::Run { .. } => return Ok(not_implemented("run")),
+        Command::Run {
+            name,
+            demo,
+            crash_after,
+            crash_during,
+            delay_ms,
+            ..
+        } => {
+            if !demo {
+                eprintln!(
+                    "habitat run: only the demo plan is available yet. Try `habitat run {name} --demo`."
+                );
+                return Ok(ExitCode::from(2));
+            }
+            let mut runner = Runner::new(History::open(root, &name)?)?;
+            let options = demo::DemoOptions {
+                crash_after,
+                crash_during,
+                delay: Duration::from_millis(delay_ms),
+            };
+            demo::run(&mut runner, &options)?;
+        }
         Command::Move { .. } => return Ok(not_implemented("move")),
         Command::Sleep { .. } => return Ok(not_implemented("sleep")),
         Command::Retire { .. } => return Ok(not_implemented("retire")),
