@@ -1,15 +1,23 @@
 //! `habitat`: command-line interface for Habitat AI.
 //!
-//! Pre-alpha. Commands are declared so the shape of the tool is visible and can
-//! be discussed; most of them are not implemented yet.
+//! Pre-alpha. `create`, `list`, `status` and `log` work on a local history;
+//! `run`, `move`, `sleep` and `retire` are declared but not implemented yet.
 
 use clap::{Parser, Subcommand};
+use habitat_core::history::{History, Record};
+use habitat_core::{CoreError, Goal, Limits, LogEntry};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// Agents that outlive their machines.
 #[derive(Debug, Parser)]
 #[command(name = "habitat", version, about, long_about = None)]
 struct Cli {
+    /// Directory holding agent histories. Defaults to `$HABITAT_HOME/agents`
+    /// or `~/.habitat/agents`.
+    #[arg(long, global = true, value_name = "DIR")]
+    home: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -18,7 +26,7 @@ struct Cli {
 enum Command {
     /// Create an agent with a goal, a done condition, a budget and a lifetime.
     Create {
-        /// Name of the agent.
+        /// Name of the agent (a-z, 0-9, `-`, `_`).
         name: String,
         /// What the agent should achieve.
         #[arg(long)]
@@ -32,6 +40,21 @@ enum Command {
         /// Maximum lifetime in days.
         #[arg(long, default_value_t = 30)]
         ttl_days: u32,
+    },
+    /// List agents.
+    List,
+    /// Show an agent's goal, state and progress.
+    Status {
+        /// Name of the agent.
+        name: String,
+    },
+    /// Show an agent's log.
+    Log {
+        /// Name of the agent.
+        name: String,
+        /// Print raw JSON lines instead of a table.
+        #[arg(long)]
+        json: bool,
     },
     /// Run an agent in a body with a given mind.
     Run {
@@ -69,19 +92,120 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let name = match &cli.command {
-        Command::Create { .. } => "create",
-        Command::Run { .. } => "run",
-        Command::Move { .. } => "move",
-        Command::Sleep { .. } => "sleep",
-        Command::Retire { .. } => "retire",
+    let root = match cli.home.clone().or_else(default_root) {
+        Some(root) => root,
+        None => {
+            eprintln!("error: cannot find a home directory; pass --home or set HABITAT_HOME");
+            return ExitCode::FAILURE;
+        }
     };
+    match execute(cli.command, &root) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, CoreError> {
+    match command {
+        Command::Create {
+            name,
+            goal,
+            done,
+            budget,
+            ttl_days,
+        } => {
+            let goal = Goal {
+                objective: goal,
+                done_when: done,
+            };
+            let limits = Limits {
+                budget_usd: budget,
+                ttl_days,
+            };
+            let history = History::create(root, &name, goal, limits)?;
+            let manifest = history.manifest()?;
+            println!("Created agent `{name}` ({})", manifest.agent_id);
+            println!("History: {}", history.dir().display());
+        }
+        Command::List => {
+            let names = History::list(root)?;
+            if names.is_empty() {
+                println!("No agents yet. Create one with `habitat create`.");
+            }
+            for name in names {
+                let manifest = History::open(root, &name)?.manifest()?;
+                println!("{name:<24} {:?}", manifest.state);
+            }
+        }
+        Command::Status { name } => {
+            let history = History::open(root, &name)?;
+            let manifest = history.manifest()?;
+            let records = history.records()?;
+            println!("Agent:    {} ({})", manifest.name, manifest.agent_id);
+            println!("State:    {:?}", manifest.state);
+            println!("Goal:     {}", manifest.goal.objective);
+            println!("Done:     {}", manifest.goal.done_when);
+            println!(
+                "Limits:   ${:.2} budget, {} days",
+                manifest.limits.budget_usd, manifest.limits.ttl_days
+            );
+            println!("Created:  {}", manifest.created_at);
+            let plural = if records.len() == 1 { "" } else { "s" };
+            println!("Log:      {} record{plural}", records.len());
+        }
+        Command::Log { name, json } => {
+            let history = History::open(root, &name)?;
+            for record in history.records()? {
+                if json {
+                    match serde_json::to_string(&record) {
+                        Ok(line) => println!("{line}"),
+                        Err(e) => return Err(CoreError::Corrupt(e.to_string())),
+                    }
+                } else {
+                    println!("{}", summarize(&record));
+                }
+            }
+        }
+        Command::Run { .. } => return Ok(not_implemented("run")),
+        Command::Move { .. } => return Ok(not_implemented("move")),
+        Command::Sleep { .. } => return Ok(not_implemented("sleep")),
+        Command::Retire { .. } => return Ok(not_implemented("retire")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One human-readable line per record.
+fn summarize(record: &Record) -> String {
+    let detail = match &record.entry {
+        LogEntry::Born { goal, .. } => format!("born       {}", goal.objective),
+        LogEntry::StepIntent { step, description } => {
+            format!("intent     step {step}: {description}")
+        }
+        LogEntry::ModelCall { step, mind, .. } => format!("model      step {step}: {mind}"),
+        LogEntry::ToolCall { step, tool, .. } => format!("tool       step {step}: {tool}"),
+        LogEntry::Moved { from_body, to_body } => format!("moved      {from_body} -> {to_body}"),
+        LogEntry::State { state } => format!("state      {state:?}"),
+    };
+    format!("{:>5}  {}  {detail}", record.seq, record.at)
+}
+
+fn not_implemented(command: &str) -> ExitCode {
     eprintln!(
-        "habitat {name}: not implemented yet (history format v{}). \
-         Follow progress at https://github.com/LuisCarvaja/habitat",
-        habitat_core::HISTORY_FORMAT_VERSION
+        "habitat {command}: not implemented yet. Follow progress at https://github.com/LuisCarvaja/habitat"
     );
     ExitCode::from(2)
+}
+
+/// `$HABITAT_HOME/agents`, or `~/.habitat/agents`.
+fn default_root() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HABITAT_HOME") {
+        return Some(PathBuf::from(home).join("agents"));
+    }
+    let user_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(PathBuf::from(user_home).join(".habitat").join("agents"))
 }
 
 #[cfg(test)]
@@ -92,5 +216,27 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn create_then_status_and_log_work() {
+        let root = tempfile::tempdir().unwrap();
+        let create = Command::Create {
+            name: "watcher".into(),
+            goal: "Track prices".into(),
+            done: "8 reports".into(),
+            budget: 30.0,
+            ttl_days: 90,
+        };
+        assert_eq!(execute(create, root.path()).unwrap(), ExitCode::SUCCESS);
+        let status = Command::Status {
+            name: "watcher".into(),
+        };
+        assert_eq!(execute(status, root.path()).unwrap(), ExitCode::SUCCESS);
+        let log = Command::Log {
+            name: "watcher".into(),
+            json: true,
+        };
+        assert_eq!(execute(log, root.path()).unwrap(), ExitCode::SUCCESS);
     }
 }

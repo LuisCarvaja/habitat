@@ -110,7 +110,36 @@ pub enum CoreError {
     /// A secret reference did not use the `secret://` scheme.
     #[error("invalid secret reference `{0}`: expected `secret://<provider>/<name>`")]
     InvalidSecretRef(String),
+    /// An agent name used characters outside `a-z`, `0-9`, `-` and `_`, or had the wrong length.
+    #[error("invalid agent name `{0}`: use 1 to 64 characters from a-z, 0-9, `-` and `_`")]
+    InvalidName(String),
+    /// A goal had no objective or no done condition.
+    #[error("a goal needs both an objective and a done condition")]
+    IncompleteGoal,
+    /// An agent with this name already exists.
+    #[error("agent `{0}` already exists")]
+    AlreadyExists(String),
+    /// No agent with this name exists.
+    #[error("agent `{0}` not found")]
+    NotFound(String),
+    /// The history was written with a format version this build does not know.
+    #[error("unsupported history format version {0}")]
+    UnsupportedVersion(u32),
+    /// The history on disk is not valid.
+    #[error("corrupt history: {0}")]
+    Corrupt(String),
+    /// A filesystem operation failed.
+    #[error("i/o error: {0}")]
+    Io(String),
 }
+
+impl From<std::io::Error> for CoreError {
+    fn from(err: std::io::Error) -> Self {
+        CoreError::Io(err.to_string())
+    }
+}
+
+pub mod history;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,12 @@
+# Habitat documentation
+
+- **Architecture** explains how each part works today.
+  - [Local history](architecture/local-history.md): how an agent's history is stored on disk.
+- **Decisions** records why things are the way they are.
+  - [How we record decisions](decisions/README.md)
+  - [0001: Rust for the core, daemon and CLI](decisions/0001-rust.md)
+  - [0002: JSON Lines for the log](decisions/0002-jsonl-log.md)
+- **Specification**: [history format v0](../spec/history-v0.md), the contract other implementations can follow.
+
+Architecture docs describe the code as it is. When code and docs disagree,
+the docs are wrong: please open an issue.

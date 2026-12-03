@@ -90,7 +90,11 @@ Rules:
 
 ## 5. Log
 
-The log is append-only. Each line is a JSON object with a `kind` field. v0 kinds:
+The log is append-only and stored as JSON Lines: one JSON object per line,
+chosen over SQLite so that histories stay portable, readable and easy to audit.
+A record is flushed to disk before the agent continues. A final line that
+cannot be parsed is treated as a write interrupted by a crash and ignored.
+Each line has a `kind` field. v0 kinds:
 
 | `kind` | Written when | Key fields |
 | --- | --- | --- |
@@ -173,7 +177,7 @@ previous one.
 
 ## 11. Open questions
 
-- Log segments as JSONL (simple, portable) or SQLite (indexed, compact)?
+- When should a log segment roll over to the next file, and how are old segments compacted?
 - Should memory compaction be part of the format, or left to the runtime?
 - How should browser sessions (cookies) be stored: as secrets, or as a separate encrypted object?
 - Key management: per-agent keys, per-owner keys, or both?

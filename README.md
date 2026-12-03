@@ -79,6 +79,7 @@ crates/
   broker/    egress policy and secret resolution
   cli/       the `habitat` command (published as `habitat-ai`)
 spec/        the history format specification
+docs/        how things work and why we decided them
 packages/    npm and PyPI distribution packages
 ```
 

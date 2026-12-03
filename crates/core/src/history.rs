@@ -1,0 +1,350 @@
+//! Local storage of an agent's history, following `spec/history-v0.md`.
+//!
+//! Layout under a root directory (by default `~/.habitat/agents`):
+//!
+//! ```text
+//! <name>/
+//!   agent.json        manifest
+//!   log/000000.jsonl  append-only log, one record per line
+//! ```
+//!
+//! Every append is flushed to disk before it returns, so a record that was
+//! appended survives a crash of the body.
+
+use crate::{
+    AgentId, CoreError, Goal, HISTORY_FORMAT_VERSION, LifecycleState, Limits, LogEntry, SecretRef,
+};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+const MANIFEST_FILE: &str = "agent.json";
+const LOG_DIR: &str = "log";
+const LOG_SEGMENT: &str = "000000.jsonl";
+
+/// The agent's manifest (`agent.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Manifest {
+    /// Version of the history format.
+    pub format_version: u32,
+    /// Stable identity of the agent.
+    pub agent_id: AgentId,
+    /// Human-friendly name, unique under a root.
+    pub name: String,
+    /// What the agent is for.
+    pub goal: Goal,
+    /// Budget and lifetime.
+    pub limits: Limits,
+    /// Current lifecycle state.
+    pub state: LifecycleState,
+    /// Creation time, RFC 3339.
+    pub created_at: String,
+    /// Secrets the agent may use, by reference only.
+    #[serde(default)]
+    pub secrets: Vec<SecretRef>,
+}
+
+/// One line of the log: an entry plus its sequence number and timestamp.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    /// Strictly increasing sequence number, starting at 1.
+    pub seq: u64,
+    /// Time the record was written, RFC 3339.
+    pub at: String,
+    /// The entry itself.
+    #[serde(flatten)]
+    pub entry: LogEntry,
+}
+
+/// An agent's history on local disk.
+#[derive(Debug)]
+pub struct History {
+    dir: PathBuf,
+    next_seq: u64,
+}
+
+impl History {
+    /// Creates a new agent under `root` and writes its `born` record.
+    pub fn create(root: &Path, name: &str, goal: Goal, limits: Limits) -> Result<Self, CoreError> {
+        validate_name(name)?;
+        if goal.objective.trim().is_empty() || goal.done_when.trim().is_empty() {
+            return Err(CoreError::IncompleteGoal);
+        }
+        let dir = root.join(name);
+        if dir.join(MANIFEST_FILE).exists() {
+            return Err(CoreError::AlreadyExists(name.to_owned()));
+        }
+        fs::create_dir_all(dir.join(LOG_DIR))?;
+
+        let manifest = Manifest {
+            format_version: HISTORY_FORMAT_VERSION,
+            agent_id: AgentId(format!("agt_{}", ulid::Ulid::new())),
+            name: name.to_owned(),
+            goal: goal.clone(),
+            limits: limits.clone(),
+            state: LifecycleState::Born,
+            created_at: now(),
+            secrets: Vec::new(),
+        };
+        write_manifest(&dir, &manifest)?;
+
+        let mut history = Self { dir, next_seq: 1 };
+        history.append(LogEntry::Born { goal, limits })?;
+        Ok(history)
+    }
+
+    /// Opens an existing agent under `root`.
+    pub fn open(root: &Path, name: &str) -> Result<Self, CoreError> {
+        validate_name(name)?;
+        let dir = root.join(name);
+        if !dir.join(MANIFEST_FILE).exists() {
+            return Err(CoreError::NotFound(name.to_owned()));
+        }
+        let mut history = Self { dir, next_seq: 1 };
+        let manifest = history.manifest()?;
+        if manifest.format_version != HISTORY_FORMAT_VERSION {
+            return Err(CoreError::UnsupportedVersion(manifest.format_version));
+        }
+        history.next_seq = history.records()?.last().map_or(1, |r| r.seq + 1);
+        Ok(history)
+    }
+
+    /// Lists the names of all agents under `root`, sorted.
+    pub fn list(root: &Path) -> Result<Vec<String>, CoreError> {
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let path = entry?.path();
+            if path.join(MANIFEST_FILE).exists() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Directory holding this history.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Reads the manifest.
+    pub fn manifest(&self) -> Result<Manifest, CoreError> {
+        let text = fs::read_to_string(self.dir.join(MANIFEST_FILE))?;
+        serde_json::from_str(&text).map_err(|e| CoreError::Corrupt(format!("agent.json: {e}")))
+    }
+
+    /// Appends an entry to the log and flushes it to disk before returning.
+    pub fn append(&mut self, entry: LogEntry) -> Result<Record, CoreError> {
+        let record = Record {
+            seq: self.next_seq,
+            at: now(),
+            entry,
+        };
+        let mut line = serde_json::to_string(&record)
+            .map_err(|e| CoreError::Corrupt(format!("cannot encode record: {e}")))?;
+        line.push('\n');
+
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log_path())?;
+        file.write_all(line.as_bytes())?;
+        file.sync_data()?;
+
+        self.next_seq += 1;
+        Ok(record)
+    }
+
+    /// Changes the lifecycle state: records it in the log, then updates the manifest.
+    pub fn set_state(&mut self, state: LifecycleState) -> Result<(), CoreError> {
+        self.append(LogEntry::State { state })?;
+        let mut manifest = self.manifest()?;
+        manifest.state = state;
+        write_manifest(&self.dir, &manifest)
+    }
+
+    /// Reads all records of the log, in order.
+    ///
+    /// A final line that cannot be parsed is treated as a write interrupted by
+    /// a crash and ignored. An unparsable line anywhere else is corruption.
+    pub fn records(&self) -> Result<Vec<Record>, CoreError> {
+        let path = self.log_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let lines: Vec<String> = BufReader::new(File::open(path)?)
+            .lines()
+            .collect::<Result<_, _>>()?;
+        let last = lines.len().saturating_sub(1);
+        let mut records = Vec::with_capacity(lines.len());
+        for (i, line) in lines.iter().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Record>(line) {
+                Ok(record) => records.push(record),
+                Err(_) if i == last => break,
+                Err(e) => {
+                    return Err(CoreError::Corrupt(format!("log line {}: {e}", i + 1)));
+                }
+            }
+        }
+        Ok(records)
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.dir.join(LOG_DIR).join(LOG_SEGMENT)
+    }
+}
+
+fn validate_name(name: &str) -> Result<(), CoreError> {
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidName(name.to_owned()))
+    }
+}
+
+/// Writes the manifest atomically: to a temporary file, then renamed into place.
+fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), CoreError> {
+    let text = serde_json::to_string_pretty(manifest)
+        .map_err(|e| CoreError::Corrupt(format!("cannot encode manifest: {e}")))?;
+    let tmp = dir.join(format!("{MANIFEST_FILE}.tmp"));
+    let mut file = File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, dir.join(MANIFEST_FILE))?;
+    Ok(())
+}
+
+fn now() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| String::from("1970-01-01T00:00:00Z"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn goal() -> Goal {
+        Goal {
+            objective: "Track supplier prices".into(),
+            done_when: "8 weekly reports delivered".into(),
+        }
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            budget_usd: 30.0,
+            ttl_days: 90,
+        }
+    }
+
+    #[test]
+    fn create_writes_manifest_and_born_record() {
+        let root = tempfile::tempdir().unwrap();
+        let history = History::create(root.path(), "watcher", goal(), limits()).unwrap();
+
+        let manifest = history.manifest().unwrap();
+        assert_eq!(manifest.name, "watcher");
+        assert_eq!(manifest.state, LifecycleState::Born);
+        assert!(manifest.agent_id.0.starts_with("agt_"));
+
+        let records = history.records().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].seq, 1);
+        assert!(matches!(records[0].entry, LogEntry::Born { .. }));
+    }
+
+    #[test]
+    fn reopening_continues_the_sequence() {
+        let root = tempfile::tempdir().unwrap();
+        History::create(root.path(), "watcher", goal(), limits()).unwrap();
+
+        let mut history = History::open(root.path(), "watcher").unwrap();
+        let record = history
+            .append(LogEntry::StepIntent {
+                step: 1,
+                description: "open supplier site".into(),
+            })
+            .unwrap();
+        assert_eq!(record.seq, 2);
+    }
+
+    #[test]
+    fn state_changes_reach_log_and_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let mut history = History::create(root.path(), "watcher", goal(), limits()).unwrap();
+        history.set_state(LifecycleState::Working).unwrap();
+
+        assert_eq!(history.manifest().unwrap().state, LifecycleState::Working);
+        let records = history.records().unwrap();
+        assert!(matches!(
+            records.last().unwrap().entry,
+            LogEntry::State {
+                state: LifecycleState::Working
+            }
+        ));
+    }
+
+    #[test]
+    fn a_truncated_last_line_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let history = History::create(root.path(), "watcher", goal(), limits()).unwrap();
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(history.log_path())
+            .unwrap();
+        file.write_all(b"{\"seq\":2,\"at\":\"2026").unwrap();
+
+        let history = History::open(root.path(), "watcher").unwrap();
+        assert_eq!(history.records().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_bad_names_duplicates_and_missing_done_condition() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            History::create(root.path(), "Bad Name", goal(), limits()).unwrap_err(),
+            CoreError::InvalidName("Bad Name".into())
+        );
+
+        History::create(root.path(), "watcher", goal(), limits()).unwrap();
+        assert_eq!(
+            History::create(root.path(), "watcher", goal(), limits()).unwrap_err(),
+            CoreError::AlreadyExists("watcher".into())
+        );
+
+        let no_done = Goal {
+            objective: "x".into(),
+            done_when: " ".into(),
+        };
+        assert_eq!(
+            History::create(root.path(), "other", no_done, limits()).unwrap_err(),
+            CoreError::IncompleteGoal
+        );
+    }
+
+    #[test]
+    fn list_returns_sorted_agent_names() {
+        let root = tempfile::tempdir().unwrap();
+        History::create(root.path(), "zeta", goal(), limits()).unwrap();
+        History::create(root.path(), "alpha", goal(), limits()).unwrap();
+        assert_eq!(History::list(root.path()).unwrap(), vec!["alpha", "zeta"]);
+    }
+}

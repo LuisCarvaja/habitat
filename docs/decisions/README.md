@@ -1,0 +1,40 @@
+# Decision records
+
+Each significant technical decision gets a short record in this folder, so
+anyone can see what we chose, what we rejected and why.
+
+## Status
+
+| Status | Meaning |
+| --- | --- |
+| Proposed | Recommended and possibly implemented, waiting for the maintainer's approval. |
+| Accepted | Approved. Changing it needs a new record that supersedes this one. |
+| Superseded | Replaced by a later record, linked from here. |
+
+## Template
+
+```markdown
+# NNNN: Title
+
+- Status: Proposed | Accepted | Superseded by NNNN
+- Date: YYYY-MM-DD
+
+## Context
+What problem forces a decision now.
+
+## Options
+The alternatives considered, with their trade-offs.
+
+## Decision
+What we chose, in one or two sentences.
+
+## Consequences
+What gets easier, what gets harder, and when we would revisit this.
+```
+
+## Index
+
+| # | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-rust.md) | Rust for the core, daemon and CLI | Accepted |
+| [0002](0002-jsonl-log.md) | JSON Lines for the log | Proposed |
