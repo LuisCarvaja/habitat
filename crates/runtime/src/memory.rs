@@ -118,6 +118,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// The memory threshold for a model with `context` tokens: a quarter of it,
+/// between 8,000 and 128,000. Large windows are used without summarizing
+/// often (which would also defeat providers' prompt caching); small ones keep
+/// room for the answer and the tools.
+pub fn threshold_for(context: u64) -> u64 {
+    (context / 4).clamp(8_000, 128_000)
+}
+
 /// Rough size of a conversation in tokens (about 4 characters per token).
 /// The system prompt is left out: summarizing cannot make it smaller.
 pub fn estimate_tokens(messages: &[Message]) -> u64 {
@@ -340,6 +348,13 @@ mod tests {
             None,
             "too little to summarize"
         );
+    }
+
+    #[test]
+    fn the_threshold_follows_the_model() {
+        assert_eq!(threshold_for(1_048_576), 128_000);
+        assert_eq!(threshold_for(200_000), 50_000);
+        assert_eq!(threshold_for(8_192), 8_000);
     }
 
     #[test]

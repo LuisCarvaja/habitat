@@ -28,7 +28,7 @@ stateDiagram-v2
 | --- | --- | --- |
 | `habitat sleep NAME --until 2h\|3d\|2026-12-05T08:00:00Z [--reason]` | Sleeps until a time | `sleep`, `state` |
 | `habitat wake NAME` | Wakes it now | `state` |
-| `habitat mutate NAME --goal ... --done ... [--add-budget USD] [--ttl-days N]` | New goal; memory and files stay | `mutated`, `state` |
+| `habitat mutate NAME --from FILE` or `--goal ... --done ...` `[--add-budget USD] [--ttl-days N]` | New goal; memory and files stay | `mutated`, `state` (and `instructions`, `mind` with `--from`) |
 | `habitat retire NAME [--reason ...]` | Retires it before its goal is met | `legacy`, `state` |
 | `habitat move NAME --to FILE` | Moves it out to a bundle | `moved`, `state` |
 | `habitat import FILE` | Moves it in on this machine | `moved`, `state` |
@@ -59,6 +59,13 @@ stay. Budget can be increased with `--add-budget`; spend keeps counting.
 
 Changing the goal of a working agent is allowed too; its unfinished
 conversation stays in the log but is not carried into the new chapter.
+
+The agent's definition was written for its old goal. `mutate --from FILE`
+changes goal, done condition, prompt and, if set in the file, budget,
+lifetime and mind together; flags win over the file. Changing only the goal
+of an agent that has a definition prints a warning: in a real run, an agent
+whose definition still asked for `report.md` and whose new goal asked for
+`report-show.md` wrote both.
 
 ## Retirement and legacy
 

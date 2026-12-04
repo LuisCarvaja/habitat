@@ -396,6 +396,38 @@ impl HttpMind {
         self.pricing
     }
 
+    /// The model's context window in tokens, when the provider publishes it.
+    /// Today only OpenRouter does (`GET /models`); other providers return
+    /// `None` and the size can be set in the agent's definition.
+    pub fn context_window(&self) -> Option<u64> {
+        if self.provider != Provider::OpenRouter {
+            return None;
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build()
+            .into();
+        let mut url = format!("{}/models", self.base_url);
+        for _ in 0..20 {
+            let mut request = agent.get(&url);
+            if let Some(key) = &self.api_key {
+                request = request.header("authorization", format!("Bearer {key}"));
+            }
+            let page: Value = request.call().ok()?.body_mut().read_json().ok()?;
+            if let Some(model) = page["data"]
+                .as_array()?
+                .iter()
+                .find(|m| m["id"].as_str() == Some(self.model.as_str()))
+            {
+                return model["context_length"]
+                    .as_u64()
+                    .or_else(|| model["top_provider"]["context_length"].as_u64());
+            }
+            url = page["links"]["next"].as_str()?.to_owned();
+        }
+        None
+    }
+
     /// True if the provider reports the cost of each call itself.
     pub fn reports_cost(&self) -> bool {
         self.provider == Provider::OpenRouter
@@ -1084,5 +1116,55 @@ mod tests {
             body["messages"][2]["reasoning_details"][0]["text"],
             "Earlier thought."
         );
+    }
+
+    /// Serves a sequence of canned pages, one per request.
+    fn fake_pages(pages: Vec<Value>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            for page in pages {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let body = page.to_string();
+                let mut stream = stream;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn openrouter_publishes_the_context_window_across_pages() {
+        let base = fake_pages(vec![
+            json!({"data": [{"id": "other/model", "context_length": 8192}], "links": {"next": null}}),
+        ]);
+        let next = format!("{base}/models?offset=1");
+        let url = fake_pages(vec![
+            json!({"data": [{"id": "a/b", "context_length": 1000}], "links": {"next": next}}),
+        ]);
+        // The first page points to the second, served by the other server.
+        let mind = HttpMind::from_spec_with("openrouter/other/model", |name| match name {
+            "OPENROUTER_API_KEY" => Some("k".into()),
+            "OPENROUTER_BASE_URL" => Some(url.clone()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(mind.context_window(), Some(8192));
+
+        let ollama = HttpMind::from_spec_with("ollama/qwen3", |_| None).unwrap();
+        assert_eq!(ollama.context_window(), None);
     }
 }

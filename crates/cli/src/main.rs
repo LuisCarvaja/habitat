@@ -30,8 +30,8 @@ use std::time::Duration;
 #[derive(Debug, Parser)]
 #[command(name = "habitat", version, about, long_about = None)]
 struct Cli {
-    /// Directory holding agent histories. Defaults to `$HABITAT_HOME/agents`
-    /// or `~/.habitat/agents`.
+    /// Habitat's home directory; agents live in its `agents` folder. Same as
+    /// `HABITAT_HOME`. Defaults to `~/.habitat`.
     #[arg(long, global = true, value_name = "DIR")]
     home: Option<PathBuf>,
 
@@ -164,12 +164,16 @@ enum Command {
     Mutate {
         /// Name of the agent.
         name: String,
-        /// The new goal.
+        /// A new definition for the new goal: its frontmatter `goal`, `done_when`,
+        /// `budget_usd`, `ttl_days` and `mind` apply, and its body becomes the prompt.
+        #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
+        /// The new goal (or `goal` in the definition).
         #[arg(long)]
-        goal: String,
-        /// How its owner will check the new goal.
+        goal: Option<String>,
+        /// How its owner will check the new goal (or `done_when` in the definition).
         #[arg(long)]
-        done: String,
+        done: Option<String>,
         /// Dollars to add to its budget.
         #[arg(long, value_name = "USD")]
         add_budget: Option<f64>,
@@ -203,7 +207,12 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let root = match cli.home.clone().or_else(default_root) {
+    let root = match cli
+        .home
+        .clone()
+        .map(|home| home.join("agents"))
+        .or_else(default_root)
+    {
         Some(root) => root,
         None => {
             eprintln!("error: cannot find a home directory; pass --home or set HABITAT_HOME");
@@ -535,6 +544,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
         }
         Command::Mutate {
             name,
+            from,
             goal,
             done,
             add_budget,
@@ -546,23 +556,63 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             if add_budget.is_some_and(|b| b < 0.0) {
                 return Err("--add-budget cannot be negative".into());
             }
+            let (text, def) = match &from {
+                Some(path) => {
+                    let text = read_definition(path)?;
+                    let def = AgentDefinition::parse(&text)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    (Some(text), def)
+                }
+                None => (None, AgentDefinition::default()),
+            };
+            let (Some(objective), Some(done_when)) =
+                (goal.or(def.goal.clone()), done.or(def.done_when.clone()))
+            else {
+                eprintln!(
+                    "habitat mutate: pass --goal and --done, or a definition with `goal` and `done_when`."
+                );
+                return Ok(ExitCode::from(2));
+            };
+            if let Some(spec) = &def.mind {
+                HttpMind::from_spec_with(spec, |_| Some(String::new()))?;
+            }
+            let budget_usd = match (add_budget, def.budget_usd) {
+                (Some(add), _) => manifest.limits.budget_usd + add,
+                (None, Some(total)) => total,
+                (None, None) => manifest.limits.budget_usd,
+            };
             let limits = Limits {
-                budget_usd: manifest.limits.budget_usd + add_budget.unwrap_or(0.0),
-                ttl_days: ttl_days.unwrap_or(manifest.limits.ttl_days),
+                budget_usd,
+                ttl_days: ttl_days
+                    .or(def.ttl_days)
+                    .unwrap_or(manifest.limits.ttl_days),
             };
             let first_step = history.last_step()?.map_or(1, |s| s + 1);
             history.mutate(
                 Goal {
-                    objective: goal.clone(),
-                    done_when: done,
+                    objective: objective.clone(),
+                    done_when,
                 },
                 limits.clone(),
                 first_step,
             )?;
+            if let Some(text) = &text {
+                history.set_instructions(text)?;
+            }
+            if let Some(spec) = def.mind.filter(|m| Some(m) != manifest.mind.as_ref()) {
+                history.set_mind(&spec)?;
+            }
             println!(
-                "`{name}` has a new goal from step {first_step}: {goal}\nBudget ${:.2}, {} days. Its memory and files stay.",
+                "`{name}` has a new goal from step {first_step}: {objective}\nBudget ${:.2}, {} days. Its memory and files stay.",
                 limits.budget_usd, limits.ttl_days
             );
+            if text.is_none() && history.instructions()?.is_some() {
+                println!(
+                    "note: its definition was written for its previous goal and may contradict the new one. \
+                     Update both together with `habitat mutate {name} --from <file>`, or the prompt alone with \
+                     `habitat set {name} --from <file>`."
+                );
+            }
         }
         Command::Retire { name, reason } => {
             let mut history = History::open(root, &name)?;
@@ -722,15 +772,34 @@ fn run_agent(
         today: today.get(..10),
     };
     let defaults = AgentConfig::default();
+    let compact_at = match limits.compact_at.or(definition.compact_at) {
+        Some(tokens) => {
+            println!("Memory: summarizes past ~{tokens} tokens (set for this agent).");
+            tokens
+        }
+        None => match definition.context_window.or_else(|| mind.context_window()) {
+            Some(context) => {
+                let tokens = memory::threshold_for(context);
+                println!(
+                    "Memory: summarizes past ~{tokens} tokens (a quarter of the model's {context}-token context, at most 128000)."
+                );
+                tokens
+            }
+            None => {
+                println!(
+                    "Memory: summarizes past ~{} tokens (default: this provider does not publish the model's context; set `context_window` in the definition).",
+                    defaults.compact_at_tokens
+                );
+                defaults.compact_at_tokens
+            }
+        },
+    };
     let config = AgentConfig {
         max_steps: limits
             .max_steps
             .or(definition.max_steps)
             .unwrap_or(defaults.max_steps),
-        compact_at_tokens: limits
-            .compact_at
-            .or(definition.compact_at)
-            .unwrap_or(defaults.compact_at_tokens),
+        compact_at_tokens: compact_at,
         allowed_tools,
         ..defaults
     };
@@ -1165,8 +1234,9 @@ mod tests {
 
         ok(Command::Mutate {
             name: "life".into(),
-            goal: "g2".into(),
-            done: "d2".into(),
+            from: None,
+            goal: Some("g2".into()),
+            done: Some("d2".into()),
             add_budget: Some(2.0),
             ttl_days: None,
         });
@@ -1205,5 +1275,50 @@ mod tests {
             .unwrap();
         assert_eq!(arrived.goal.objective, "g2");
         assert_eq!(arrived.state, LifecycleState::Working);
+    }
+
+    #[test]
+    fn mutate_from_a_definition_changes_goal_prompt_and_budget_together() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("news.md");
+        std::fs::write(&file, DEFINITION).unwrap();
+        assert_eq!(create_from(root.path(), &file, None), ExitCode::SUCCESS);
+
+        let next = root.path().join("show.md");
+        std::fs::write(
+            &next,
+            "---\ngoal: Summarize Show HN\ndone_when: report-show.md exists\nbudget_usd: 5\n---\n# Role\nShow HN analyst.\n",
+        )
+        .unwrap();
+        let mutate = Command::Mutate {
+            name: "news".into(),
+            from: Some(next),
+            goal: None,
+            done: None,
+            add_budget: None,
+            ttl_days: None,
+        };
+        assert_eq!(execute(mutate, root.path()).unwrap(), ExitCode::SUCCESS);
+        let history = History::open(root.path(), "news").unwrap();
+        let manifest = history.manifest().unwrap();
+        assert_eq!(manifest.goal.objective, "Summarize Show HN");
+        assert_eq!(manifest.limits.budget_usd, 5.0);
+        assert!(
+            history
+                .instructions()
+                .unwrap()
+                .unwrap()
+                .contains("Show HN analyst.")
+        );
+
+        let incomplete = Command::Mutate {
+            name: "news".into(),
+            from: None,
+            goal: Some("Only a goal".into()),
+            done: None,
+            add_budget: None,
+            ttl_days: None,
+        };
+        assert_eq!(execute(incomplete, root.path()).unwrap(), ExitCode::from(2));
     }
 }

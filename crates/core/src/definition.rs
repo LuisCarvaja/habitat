@@ -52,6 +52,8 @@ pub struct AgentDefinition {
     pub reasoning: Option<String>,
     /// Summarize older steps past this many tokens.
     pub compact_at: Option<u64>,
+    /// The mind's context window in tokens, for providers that do not publish it.
+    pub context_window: Option<u64>,
     /// Step limit per run.
     pub max_steps: Option<u64>,
     /// The author's prompt: everything after the frontmatter.
@@ -71,6 +73,7 @@ pub const KEYS: &[&str] = &[
     "allow_domains",
     "reasoning",
     "compact_at",
+    "context_window",
     "max_steps",
 ];
 
@@ -127,6 +130,9 @@ impl AgentDefinition {
                 "reasoning" => def.reasoning = Some(text()?),
                 "compact_at" => {
                     def.compact_at = Some(text()?.parse().map_err(|_| bad("expected tokens"))?)
+                }
+                "context_window" => {
+                    def.context_window = Some(text()?.parse().map_err(|_| bad("expected tokens"))?)
                 }
                 "max_steps" => {
                     def.max_steps = Some(text()?.parse().map_err(|_| bad("expected steps"))?)

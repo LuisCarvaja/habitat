@@ -43,3 +43,6 @@ exactly after a crash.
   matters exactly.
 - The threshold is a run setting: changing it does not change past steps,
   because recorded summaries are replayed where they were taken.
+- The threshold follows the model's context window (a quarter of it, between
+  8k and 128k tokens) when it is known, because summarizing too early loses
+  details and defeats prompt caching.

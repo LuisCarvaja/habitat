@@ -9,9 +9,24 @@ Decision: [0006: Memory](../decisions/0006-memory.md).
 
 ## Working memory
 
-The conversation sent to the model. When it passes a threshold
-(`--compact-at`, 24,000 estimated tokens by default), the loop takes a
-**compact** step:
+The conversation sent to the model. When it passes a threshold, the loop
+takes a **compact** step. The threshold follows the model:
+
+| Source | Threshold |
+| --- | --- |
+| `run --compact-at` or `compact_at` in the definition | As set |
+| The model's context window: published by OpenRouter (`GET /models`), or `context_window` in the definition | A quarter of it, between 8,000 and 128,000 tokens |
+| Otherwise | 24,000 tokens |
+
+Summarizing has a cost beyond the summary call: it changes the start of the
+conversation, which defeats providers' prompt caching (OpenRouter bills
+cached input at a small fraction of the normal price). A model with a large
+window should summarize rarely. In a real run with a 1M-token model and the
+old fixed 24,000 limit, the agent summarized twice and then fetched four pages
+again because the summary had dropped details it needed; with the threshold
+derived from the model it would not have summarized at all.
+
+The compact step:
 
 1. It cuts the conversation in two. It keeps at least the latest turn, plus as
    many recent messages as fit in half the threshold; the cut always falls

@@ -50,15 +50,18 @@ done condition, from the file or from flags. Flags win over the file.
 | `tools` | Tools it may use; `finish` is always allowed | all | yes |
 | `allow_domains` | Domains `web.fetch` may reach; `"*"` for any | any | yes |
 | `reasoning` | `none` to `max` | provider default | yes |
-| `compact_at` | Tokens before older steps are summarized | 24000 | yes |
+| `compact_at` | Tokens before older steps are summarized | from the model, see [memory.md](memory.md) | yes |
+| `context_window` | The mind's context window, for providers that do not publish it | from the provider | yes |
 | `max_steps` | Step limit per run | 60 | yes |
 
 The parser supports the YAML these files need: `key: value`, quoted strings,
 numbers, `[a, b]` and `- a` lists, `|` and `>` blocks, and `#` comments.
 Unknown keys are an error, so a typo does not go unnoticed.
 
-Goal, done condition, budget and lifetime are fixed at birth: a bounded agent
-must not move its own finish line. To change them, create a new agent.
+Goal, done condition, budget and lifetime are fixed: a bounded agent must not
+move its own finish line. Only its owner changes them, with `habitat mutate`
+(see [lifecycle.md](lifecycle.md)), which can take a new definition with
+`--from` so goal and prompt change together.
 
 ### Body
 
