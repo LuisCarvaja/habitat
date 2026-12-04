@@ -103,9 +103,9 @@ enum Command {
     Run {
         /// Name of the agent.
         name: String,
-        /// Where it runs: `host` (on this computer, as you, with your grants) or
-        /// `vm` (its own VM: no network card, sees only its workspace). Defaults
-        /// to the definition's `body`, else `host`.
+        /// Where it runs: `vm` (its own VM: no network card, sees only its
+        /// workspace) or `host` (on this computer, as you, with your grants).
+        /// Defaults to the definition's `body`, else `vm`.
         #[arg(long, value_parser = ["host", "vm"])]
         body: Option<String>,
         /// Model to think with, for this run: `anthropic/<model>`, `openai/<model>`,
@@ -121,7 +121,8 @@ enum Command {
         #[arg(long, value_name = "EFFORT", value_parser = ["none", "minimal", "low", "medium", "high", "xhigh", "max"])]
         reasoning: Option<String>,
         /// Summarize older steps when the conversation passes this many tokens,
-        /// estimated (default 24000).
+        /// estimated. Default: a quarter of the model's context window, from
+        /// 8000 to 128000 (24000 when the window is unknown).
         #[arg(long, value_name = "TOKENS")]
         compact_at: Option<u64>,
         /// Only let `web.fetch` reach this domain and its subdomains. Repeat for more.
@@ -223,7 +224,7 @@ enum Command {
     /// Other machines encrypt bundles to it with `habitat move --recipient`.
     Key,
     /// Let an agent reach beyond its workspace on this machine, as you: run a
-    /// shell, drive your browser, read or write a folder. Recorded in its log;
+    /// shell, open pages in your browser, read or write a folder. Recorded in its log;
     /// dropped when it moves away or retires.
     Grant {
         /// Name of the agent.
@@ -231,7 +232,7 @@ enum Command {
         /// Run programs in a shell, as you.
         #[arg(long)]
         shell: bool,
-        /// Drive your browser, with your signed-in sessions.
+        /// Open pages in your browser (`browser.open`).
         #[arg(long)]
         browser: bool,
         /// Read files in this folder. Repeat for several.
@@ -830,9 +831,9 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 println!("image  ready      {}", images.display());
             } else {
                 println!(
-                    "image  missing    {}\n         to fix: build it with images/build.sh {} (on Linux or WSL)",
+                    "image  missing    {}\n         downloaded on the first VM run ({})",
                     images.display(),
-                    images.display()
+                    habitat_bodies::image::IMAGE_VERSION
                 );
             }
             println!(
@@ -983,7 +984,7 @@ fn run_agent(
         .body
         .clone()
         .or_else(|| definition.runs_in.clone())
-        .unwrap_or_else(|| "host".into());
+        .unwrap_or_else(|| "vm".into());
     let body_fact = if kind == "vm" {
         "your own Linux VM (busybox tools) with no network card; `shell` runs inside it, \
          `web.fetch` runs outside it, limited to your allowed domains. The VM is discarded \
@@ -1000,7 +1001,19 @@ fn run_agent(
     // Kept alive for the whole run; a VM is thrown away when it drops.
     let _vm: Option<std::sync::Arc<habitat_bodies::VmBody>>;
     if kind == "vm" {
-        let config = habitat_bodies::VmConfig::find(&images_dir(root), history.dir())?;
+        let images = images_dir(root);
+        if habitat_bodies::image::ensure(&images, |m| println!("{m}"))?
+            == habitat_bodies::image::ImageState::Downloaded
+        {
+            println!(
+                "VM image {} saved in {}.",
+                habitat_bodies::image::IMAGE_VERSION,
+                images.display()
+            );
+        }
+        let config = habitat_bodies::VmConfig::find(&images, history.dir()).map_err(|e| {
+            format!("{e}\nTo run on this computer instead, as you: habitat run {name} --body host")
+        })?;
         println!(
             "Starting a VM ({}, {} MiB, no network card)...",
             config.accel.name(),
@@ -1093,14 +1106,25 @@ fn run_agent(
         allowed_tools,
         ..defaults
     };
+    // Steps replayed from the log are summed up in one line; the full
+    // detail stays in `habitat log`.
+    let mut replay = Replay::default();
+    let mut on_event = |event: AgentEvent<'_>| {
+        if replay.absorb(&event) {
+            return;
+        }
+        replay.flush(name);
+        print_event(event);
+    };
     let result = agent::run(
         &mut runner,
         &mind,
         &spec_view,
         &tools,
         &config,
-        &mut print_event,
+        &mut on_event,
     );
+    replay.flush(name);
     println!(
         "\nSpent on models: ${:.4} of ${:.2}.",
         runner.spent_usd(),
@@ -1123,6 +1147,49 @@ fn run_agent(
                 "Stopped at step {step} (--max-steps). Run again with a higher --max-steps to continue."
             );
             Ok(ExitCode::from(3))
+        }
+    }
+}
+
+/// Replayed steps not printed yet.
+#[derive(Default)]
+struct Replay {
+    first: Option<u64>,
+    last: u64,
+    errors: u64,
+}
+
+impl Replay {
+    /// Takes a replayed event; returns false for anything new.
+    fn absorb(&mut self, event: &AgentEvent<'_>) -> bool {
+        let (step, outcome, failed) = match event {
+            AgentEvent::Compacted { step, outcome, .. }
+            | AgentEvent::Thought { step, outcome, .. } => (*step, *outcome, false),
+            AgentEvent::Acted { step, outcome, .. } => {
+                (*step, *outcome, outcome.value().get("error").is_some())
+            }
+        };
+        if !matches!(outcome, Outcome::Replayed(_)) {
+            return false;
+        }
+        self.first.get_or_insert(step);
+        self.last = step;
+        self.errors += u64::from(failed);
+        true
+    }
+
+    fn flush(&mut self, name: &str) {
+        if let Some(first) = self.first.take() {
+            let errors = match self.errors {
+                0 => String::new(),
+                1 => ", 1 with an error".into(),
+                n => format!(", {n} with errors"),
+            };
+            println!(
+                "  steps {first}-{} replayed from the log{errors} (details: habitat log {name})",
+                self.last
+            );
+            self.errors = 0;
         }
     }
 }
