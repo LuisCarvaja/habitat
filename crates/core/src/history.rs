@@ -51,6 +51,9 @@ pub struct Manifest {
     /// Digest of the current instructions; the text is in the log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions_digest: Option<String>,
+    /// When a sleeping agent wakes up, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_at: Option<String>,
 }
 
 /// One line of the log: an entry plus its sequence number and timestamp.
@@ -96,6 +99,7 @@ impl History {
             secrets: Vec::new(),
             mind: None,
             instructions_digest: None,
+            wake_at: None,
         };
         write_manifest(&dir, &manifest)?;
 
@@ -215,6 +219,85 @@ impl History {
         write_manifest(&self.dir, &manifest)
     }
 
+    /// Puts the agent to sleep until `until` (RFC 3339).
+    pub fn sleep(&mut self, until: &str, reason: Option<&str>) -> Result<(), CoreError> {
+        self.append(LogEntry::Sleep {
+            until: until.to_owned(),
+            reason: reason.map(str::to_owned),
+        })?;
+        self.append(LogEntry::State {
+            state: LifecycleState::Sleeping,
+        })?;
+        let mut manifest = self.manifest()?;
+        manifest.state = LifecycleState::Sleeping;
+        manifest.wake_at = Some(until.to_owned());
+        write_manifest(&self.dir, &manifest)
+    }
+
+    /// Wakes a sleeping agent now.
+    pub fn wake(&mut self) -> Result<(), CoreError> {
+        self.append(LogEntry::State {
+            state: LifecycleState::Working,
+        })?;
+        let mut manifest = self.manifest()?;
+        manifest.state = LifecycleState::Working;
+        manifest.wake_at = None;
+        write_manifest(&self.dir, &manifest)
+    }
+
+    /// Gives the agent a new goal and limits. Steps from `first_step` on
+    /// belong to it. A retired agent comes back to work.
+    pub fn mutate(&mut self, goal: Goal, limits: Limits, first_step: u64) -> Result<(), CoreError> {
+        if goal.objective.trim().is_empty() || goal.done_when.trim().is_empty() {
+            return Err(CoreError::IncompleteGoal);
+        }
+        self.append(LogEntry::Mutated {
+            goal: goal.clone(),
+            limits: limits.clone(),
+            first_step,
+        })?;
+        self.append(LogEntry::State {
+            state: LifecycleState::Working,
+        })?;
+        let mut manifest = self.manifest()?;
+        manifest.goal = goal;
+        manifest.limits = limits;
+        manifest.state = LifecycleState::Working;
+        manifest.wake_at = None;
+        write_manifest(&self.dir, &manifest)
+    }
+
+    /// Retires the agent, recording its legacy in the log and in `legacy.md`.
+    pub fn retire(&mut self, legacy: &str) -> Result<PathBuf, CoreError> {
+        self.append(LogEntry::Legacy {
+            text: legacy.to_owned(),
+        })?;
+        let path = self.dir.join("legacy.md");
+        fs::write(&path, legacy)?;
+        self.append(LogEntry::State {
+            state: LifecycleState::Retired,
+        })?;
+        let mut manifest = self.manifest()?;
+        manifest.state = LifecycleState::Retired;
+        manifest.wake_at = None;
+        write_manifest(&self.dir, &manifest)?;
+        Ok(path)
+    }
+
+    /// The highest step number in the log, if any.
+    pub fn last_step(&self) -> Result<Option<u64>, CoreError> {
+        Ok(self
+            .records()?
+            .iter()
+            .filter_map(|r| match r.entry {
+                LogEntry::StepIntent { step, .. }
+                | LogEntry::ModelCall { step, .. }
+                | LogEntry::ToolCall { step, .. } => Some(step),
+                _ => None,
+            })
+            .max())
+    }
+
     /// Reads all records of the log, in order.
     ///
     /// A final line that cannot be parsed is treated as a write interrupted by
@@ -249,7 +332,7 @@ impl History {
     }
 }
 
-fn validate_name(name: &str) -> Result<(), CoreError> {
+pub fn validate_name(name: &str) -> Result<(), CoreError> {
     let valid = !name.is_empty()
         && name.len() <= 64
         && name
@@ -426,5 +509,40 @@ mod tests {
             .filter(|r| matches!(r.entry, LogEntry::Instructions { .. }))
             .count();
         assert_eq!(kinds, 2, "both versions stay in the log");
+    }
+
+    #[test]
+    fn sleep_wake_mutate_and_retire_are_recorded() {
+        let root = tempfile::tempdir().unwrap();
+        let mut history = History::create(root.path(), "a", goal(), limits()).unwrap();
+        history
+            .sleep("2026-12-05T08:00:00Z", Some("weekly"))
+            .unwrap();
+        let manifest = history.manifest().unwrap();
+        assert_eq!(manifest.state, LifecycleState::Sleeping);
+        assert_eq!(manifest.wake_at.as_deref(), Some("2026-12-05T08:00:00Z"));
+        history.wake().unwrap();
+        assert_eq!(history.manifest().unwrap().wake_at, None);
+
+        let path = history.retire("# Legacy").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "# Legacy");
+        assert_eq!(history.manifest().unwrap().state, LifecycleState::Retired);
+
+        let new_goal = Goal {
+            objective: "Next goal".into(),
+            done_when: "done".into(),
+        };
+        history.mutate(new_goal.clone(), limits(), 7).unwrap();
+        let manifest = history.manifest().unwrap();
+        assert_eq!(manifest.state, LifecycleState::Working);
+        assert_eq!(manifest.goal, new_goal);
+        assert!(
+            history
+                .records()
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r.entry, LogEntry::Mutated { first_step: 7, .. }))
+        );
+        assert_eq!(history.last_step().unwrap(), None);
     }
 }

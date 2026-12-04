@@ -51,12 +51,14 @@ habitat run hn-digest                      # crash it, run again: it resumes
 habitat memory hn-digest
 ```
 
-Coming next:
+Its whole life:
 
 ```bash
-habitat move hn-digest --to my-server      # resumes there, memory intact
-habitat sleep hn-digest --until "monday 08:00"
-habitat retire hn-digest
+habitat sleep hn-digest --until 1d         # or the agent sleeps itself
+habitat mutate hn-digest --goal "..." --done "..."   # a new goal; memory stays
+habitat move hn-digest --to hn.habitat     # then on another machine:
+habitat import hn.habitat                  # resumes there, memory intact
+habitat retire hn-digest                   # leaves legacy.md
 ```
 
 Bring the agent you already have: Habitat wraps any process (for example
@@ -80,7 +82,7 @@ adapters for frameworks such as the Claude Agent SDK and LangGraph.
 - [x] Agent loop: the mind chooses tools (`web.fetch`, `file.read`, `file.write`, `finish`) until the goal is met
 - [x] Memory: working memory summarized as it grows, and facts the agent saves on purpose
 - [x] Agents defined in Markdown with frontmatter; AGENTS.md supported
-- [ ] `create`, `run`, `move`, `sleep`, `retire` (`create`, `set`, `run` and `memory` done)
+- [x] Lifecycle: `create`, `run`, `sleep`, `wake`, `mutate`, `retire` with a legacy, `move` and `import` (bundles not encrypted yet)
 - [x] Minds: Anthropic, OpenAI, OpenRouter, Fireworks, Ollama and any OpenAI-compatible API with tool use
 - [ ] Egress broker with secret injection and per-domain logging
 - [ ] Claude Agent SDK adapter

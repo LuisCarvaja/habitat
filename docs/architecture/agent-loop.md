@@ -61,7 +61,7 @@ flowchart TD
   `{"error": "..."}` to the model, which can try something else. A model that
   cannot be reached stops the run; running again resumes at that step.
 - **Stopping.** The run stops when the agent calls `finish` (the agent is then
-  retired and its summary is kept in the log), when the budget is spent, or at
+  retired and leaves a legacy), when it calls `sleep`, when the budget is spent, or at
   `--max-steps` (default 60, counting steps already in the log). Running again
   with a higher limit continues.
 
@@ -74,7 +74,8 @@ flowchart TD
 | `file.write` | External | Write a file in the agent's workspace |
 | `memory.save` | Read | Remember a fact (see [memory.md](memory.md)) |
 | `memory.forget` | Read | Forget a fact |
-| `finish` | Read | Declare the goal met, with a summary |
+| `sleep` | Read | Sleep until a time; the run ends and continues later (see [lifecycle.md](lifecycle.md)) |
+| `finish` | Read | Declare the goal met, with a summary; the agent retires and leaves a legacy |
 
 The workspace is `<agent folder>/workspace`. File paths must be relative and
 cannot use `..`.

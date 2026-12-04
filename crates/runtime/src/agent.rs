@@ -8,9 +8,11 @@
 //!
 //! See `docs/architecture/agent-loop.md`.
 
+use crate::lifecycle::{self, Ending};
 use crate::memory::{self, Facts};
-use crate::tools::{self, FINISH, Tool};
+use crate::tools::{self, FINISH, SLEEP, Tool};
 use crate::{Effect, Outcome, RunError, Runner};
+use habitat_core::when;
 use habitat_minds::{Message, Mind, ModelRequest, ModelResponse, Part, ToolCall, ToolSpec};
 use serde_json::{Value, json};
 
@@ -62,6 +64,11 @@ pub enum AgentEnd {
     Finished {
         /// The agent's own account of how the goal was met.
         summary: String,
+    },
+    /// The agent went to sleep. Running it after `until` continues.
+    Sleeping {
+        /// When it wakes up, RFC 3339.
+        until: String,
     },
     /// The step limit was reached. Running again with a higher limit continues.
     StepLimit {
@@ -178,6 +185,18 @@ pub fn system_prompt(
 /// The first message of the conversation.
 const KICKOFF: &str = "Start working on your goal now.";
 
+/// The first message of a chapter: after a new goal, it carries the
+/// previous goal and what the agent left from it.
+fn kickoff(chapter: &lifecycle::Chapter) -> String {
+    match &chapter.previous {
+        None => KICKOFF.to_owned(),
+        Some((goal, left)) => format!(
+            "{KICKOFF}\n\n## Your previous goal\n{}\n\n## What you left from it\n{}",
+            goal.objective, left
+        ),
+    }
+}
+
 /// Sent when the model answers without calling a tool.
 const NUDGE: &str = "Continue with your tools, or call `finish` if the goal is met.";
 
@@ -196,10 +215,17 @@ pub fn run(
             .into_iter()
             .filter(|t| config.allowed(&t.name)),
     );
+    if config.allowed(SLEEP) {
+        specs.push(tools::sleep_spec());
+    }
     specs.push(tools::finish_spec());
-    let mut facts = Facts::default();
-    let mut messages = vec![Message::user(KICKOFF)];
-    let mut step = 1;
+
+    // The current chapter: a mutation starts a fresh conversation that
+    // carries what was left from the previous goal and the facts saved.
+    let chapter = lifecycle::current_chapter(&runner.history().records()?);
+    let mut facts: Facts = chapter.facts.clone();
+    let mut messages = vec![Message::user(kickoff(&chapter))];
+    let mut step = chapter.first_step;
 
     loop {
         if step > config.max_steps {
@@ -297,6 +323,7 @@ pub fn run(
         // Act: one step per tool call, in order.
         let mut results = Vec::new();
         let mut finished = None;
+        let mut asleep = None;
         for call in &answer.tool_calls {
             let description = describe(call);
             let outcome = if call.name == FINISH {
@@ -308,6 +335,23 @@ pub fn run(
                 runner.step(step, FINISH, Effect::Read, &description, |_| {
                     Ok(json!({"finished": true, "summary": summary}))
                 })?
+            } else if call.name == SLEEP && config.allowed(SLEEP) {
+                let input = &call.input;
+                let outcome = runner.step(step, SLEEP, Effect::Read, &description, |_| {
+                    let until = input["until"].as_str().unwrap_or("");
+                    Ok(match when::parse(until, when::now()) {
+                        Ok(at) => json!({"sleeping_until": when::format(at)}),
+                        Err(error) => json!({"error": error.to_string()}),
+                    })
+                })?;
+                // Only a sleep taken now ends the run; a replayed one already happened.
+                if !outcome.was_replayed() {
+                    if let Some(until) = outcome.value()["sleeping_until"].as_str() {
+                        let reason = input["reason"].as_str().map(str::to_owned);
+                        asleep = Some((until.to_owned(), reason));
+                    }
+                }
+                outcome
             } else if (call.name == memory::SAVE || call.name == memory::FORGET)
                 && config.allowed(&call.name)
             {
@@ -356,8 +400,22 @@ pub fn run(
         });
 
         if let Some(summary) = finished {
-            runner.retire()?;
+            let manifest = runner.history().manifest()?;
+            let records = runner.history().records()?;
+            let workspace = runner.history().dir().join("workspace");
+            let legacy = lifecycle::compose_legacy(
+                &manifest,
+                &records,
+                Ending::GoalMet(&summary),
+                &workspace,
+                &when::format(when::now()),
+            );
+            runner.retire(&legacy)?;
             return Ok(AgentEnd::Finished { summary });
+        }
+        if let Some((until, reason)) = asleep {
+            runner.sleep(&until, reason.as_deref())?;
+            return Ok(AgentEnd::Sleeping { until });
         }
     }
 }
@@ -395,7 +453,7 @@ fn assistant_message(answer: &ModelResponse) -> Message {
 
 /// A short description of a call, for the log.
 fn describe(call: &ToolCall) -> String {
-    let detail = ["url", "path", "key", "summary"]
+    let detail = ["url", "path", "key", "until", "summary"]
         .iter()
         .find_map(|k| call.input.get(*k).and_then(Value::as_str))
         .unwrap_or("");
@@ -869,6 +927,137 @@ mod tests {
             memory::recall(&runner.history().records().unwrap())
                 .facts
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_agent_can_sleep_and_continue_after_waking() {
+        let root = tempfile::tempdir().unwrap();
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(Counter(Rc::default()))];
+        let script = || {
+            vec![
+                vec![("count", json!({}))],
+                vec![(SLEEP, json!({"until": "2h", "reason": "wait for data"}))],
+                vec![(FINISH, json!({"summary": "done"}))],
+            ]
+        };
+        let mind = Scripted::new(script());
+        let mut runner = Runner::new(agent(root.path())).unwrap();
+        let end = run(
+            &mut runner,
+            &mind,
+            &spec(),
+            &tools,
+            &AgentConfig::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let AgentEnd::Sleeping { until } = end else {
+            panic!("expected sleep, got {end:?}");
+        };
+        let manifest = runner.history().manifest().unwrap();
+        assert_eq!(manifest.state, LifecycleState::Sleeping);
+        assert_eq!(manifest.wake_at.as_deref(), Some(until.as_str()));
+
+        // Woken: the sleep step replays and the agent continues.
+        let mut history = History::open(root.path(), "worker").unwrap();
+        history.wake().unwrap();
+        let rest = Scripted {
+            answers: script(),
+            calls: Cell::new(2),
+            seen: RefCell::new(Vec::new()),
+            fail_at: None,
+        };
+        let mut runner = Runner::new(history).unwrap();
+        let end = run(
+            &mut runner,
+            &rest,
+            &spec(),
+            &tools,
+            &AgentConfig::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(end, AgentEnd::Finished { .. }));
+        assert_eq!(
+            rest.calls.get(),
+            3,
+            "only the answer after waking was asked for"
+        );
+        let woke = &rest.seen.borrow()[0];
+        assert!(matches!(
+            &woke.messages[4].content[0],
+            Part::ToolResult { content, .. } if content.contains("sleeping_until")
+        ));
+    }
+
+    #[test]
+    fn a_new_goal_starts_a_new_chapter_and_finishing_leaves_a_legacy() {
+        let root = tempfile::tempdir().unwrap();
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(Counter(Rc::default()))];
+        let first = Scripted::new(vec![
+            vec![(memory::SAVE, json!({"key": "first", "value": "learned"}))],
+            vec![(FINISH, json!({"summary": "First goal met."}))],
+        ]);
+        let mut runner = Runner::new(agent(root.path())).unwrap();
+        run(
+            &mut runner,
+            &first,
+            &spec(),
+            &tools,
+            &AgentConfig::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let legacy = std::fs::read_to_string(root.path().join("worker/legacy.md")).unwrap();
+        assert!(legacy.contains("**Goal met.** First goal met."));
+        assert!(legacy.contains("- **first**: learned"));
+
+        let mut history = History::open(root.path(), "worker").unwrap();
+        let next = history.last_step().unwrap().unwrap() + 1;
+        history
+            .mutate(
+                habitat_core::Goal {
+                    objective: "Count once".into(),
+                    done_when: "Counted".into(),
+                },
+                Limits {
+                    budget_usd: 2.0,
+                    ttl_days: 1,
+                },
+                next,
+            )
+            .unwrap();
+        let second = Scripted::new(vec![
+            vec![("count", json!({}))],
+            vec![(FINISH, json!({"summary": "Counted."}))],
+        ]);
+        let mut runner = Runner::new(history).unwrap();
+        let end = run(
+            &mut runner,
+            &second,
+            &spec(),
+            &tools,
+            &AgentConfig::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(matches!(end, AgentEnd::Finished { .. }));
+        let request = &second.seen.borrow()[0];
+        assert_eq!(
+            request.messages.len(),
+            1,
+            "a new chapter starts a fresh conversation"
+        );
+        let opening = request.messages[0].text();
+        assert!(opening.contains("## Your previous goal\nCount twice"));
+        assert!(opening.contains("First goal met."));
+        assert!(
+            request
+                .system
+                .as_deref()
+                .unwrap()
+                .contains("**first**: learned")
         );
     }
 }

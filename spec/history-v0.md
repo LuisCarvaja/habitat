@@ -89,6 +89,7 @@ Rules:
 - `goal.done_when` is required. An agent without a done condition is invalid.
 - `secrets` lists **references only**. A value must never appear anywhere in the history.
 - `state` is one of `born`, `working`, `sleeping`, `moving`, `retired`.
+- `wake_at` (optional) is when a sleeping agent wakes, RFC 3339.
 - `mind` (optional) is the default mind. `instructions_digest` (optional) is the
   digest of the current instructions; their text lives in the log.
 
@@ -110,6 +111,9 @@ Each line has a `kind` field. v0 kinds:
 | `state` | When the lifecycle state changes | `state` |
 | `instructions` | When instructions are set or replaced | `digest`, `text` |
 | `mind` | When the default mind is set or changed | `mind` |
+| `sleep` | When the agent goes to sleep | `until`, optional `reason` |
+| `mutated` | When the agent is given a new goal | `goal`, `limits`, `first_step` |
+| `legacy` | When the agent retires | `text` |
 
 Every entry also carries `seq` (a strictly increasing integer) and `at` (an
 RFC 3339 timestamp). Example:

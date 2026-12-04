@@ -23,6 +23,9 @@ use std::time::Duration;
 /// Name of the tool that ends the run.
 pub const FINISH: &str = "finish";
 
+/// Name of the tool that puts the agent to sleep.
+pub const SLEEP: &str = "sleep";
+
 /// Most characters of a page or file returned to the model.
 pub const MAX_CONTENT_CHARS: usize = 20_000;
 
@@ -62,6 +65,27 @@ pub fn finish_spec() -> ToolSpec {
                 "summary": {"type": "string", "description": "What was done and how the done condition is met."}
             },
             "required": ["summary"]
+        }),
+    }
+}
+
+/// The `sleep` tool's spec. The agent loop handles it.
+pub fn sleep_spec() -> ToolSpec {
+    ToolSpec {
+        name: SLEEP.into(),
+        description:
+            "Sleep until a time, holding no machine. The run ends now and continues after \
+                      that time with everything you did so far. Use it to wait for something that \
+                      happens later. `until`: a time such as 2026-12-05T08:00:00Z, a date, or a \
+                      duration such as 2h, 3d or 1w."
+                .into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "until": {"type": "string"},
+                "reason": {"type": "string", "description": "What you are waiting for."}
+            },
+            "required": ["until"]
         }),
     }
 }

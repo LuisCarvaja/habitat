@@ -111,6 +111,22 @@ pub enum LogEntry {
     Instructions { digest: String, text: String },
     /// The agent's default mind was set or changed.
     Mind { mind: String },
+    /// The agent went to sleep until a time, holding no body.
+    Sleep {
+        until: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// The agent was given a new goal. Steps from `first_step` on belong to
+    /// the new goal; earlier steps stay in the log.
+    Mutated {
+        goal: Goal,
+        limits: Limits,
+        first_step: u64,
+    },
+    /// What the agent leaves behind when it retires: a readable account of
+    /// its goal, its outcome, its cost and what it remembered.
+    Legacy { text: String },
 }
 
 /// Errors from core types.
@@ -148,8 +164,10 @@ impl From<std::io::Error> for CoreError {
     }
 }
 
+pub mod bundle;
 pub mod definition;
 pub mod history;
+pub mod when;
 
 #[cfg(test)]
 mod tests {

@@ -1,22 +1,25 @@
 //! `habitat`: command-line interface for Habitat AI.
 //!
-//! Pre-alpha. `create`, `set`, `list`, `status` and `log` work on a local
-//! history; `run` runs the agent loop with a real mind and built-in tools;
-//! `run --demo` runs a scripted agent that can be crashed and resumed;
-//! `move`, `sleep` and `retire` are declared but not implemented yet.
+//! Pre-alpha. Agents are created from flags or Markdown definitions, run with
+//! a real mind and built-in tools, and live a full lifecycle: sleep, wake,
+//! mutate, retire with a legacy, and move to another machine as a bundle.
+//! Bodies (microVMs) are not built yet: tools run in this process.
 
 mod demo;
 
 use habitat_broker::EgressPolicy;
 use habitat_minds::{HttpMind, Mind, Pricing};
 use habitat_runtime::agent::{self, AgentConfig, AgentEnd, AgentEvent, AgentSpec};
+use habitat_runtime::lifecycle::{self, Ending};
 use habitat_runtime::memory::{self, Recall};
 use habitat_runtime::{Outcome, tools};
 
 use clap::{Parser, Subcommand};
+use habitat_core::bundle;
 use habitat_core::definition::AgentDefinition;
 use habitat_core::history::{History, Record};
-use habitat_core::{CoreError, Goal, Limits, LogEntry};
+use habitat_core::when;
+use habitat_core::{CoreError, Goal, LifecycleState, Limits, LogEntry};
 use habitat_runtime::Runner;
 use std::error::Error;
 use std::path::PathBuf;
@@ -140,26 +143,61 @@ enum Command {
         #[arg(long, default_value_t = 400, value_name = "MS")]
         delay_ms: u64,
     },
-    /// Move an agent to another body; it resumes from its last step.
-    Move {
-        /// Name of the agent.
-        name: String,
-        /// Destination body.
-        #[arg(long)]
-        to: String,
-    },
-    /// Put an agent to sleep until a time or event, releasing its body.
+    /// Put an agent to sleep until a time. `run` continues it after that time.
     Sleep {
         /// Name of the agent.
         name: String,
-        /// When to wake up.
+        /// When to wake: 2026-12-05T08:00:00Z, 2026-12-05, or a duration such as 2h, 3d, 1w.
         #[arg(long)]
         until: String,
+        /// Why it sleeps, kept in the log.
+        #[arg(long)]
+        reason: Option<String>,
     },
-    /// Retire an agent: write its legacy and revoke its secrets.
+    /// Wake a sleeping agent now.
+    Wake {
+        /// Name of the agent.
+        name: String,
+    },
+    /// Give an agent a new goal. Its history, memory and files stay; a retired agent
+    /// comes back to work. The change is kept in the log.
+    Mutate {
+        /// Name of the agent.
+        name: String,
+        /// The new goal.
+        #[arg(long)]
+        goal: String,
+        /// How its owner will check the new goal.
+        #[arg(long)]
+        done: String,
+        /// Dollars to add to its budget.
+        #[arg(long, value_name = "USD")]
+        add_budget: Option<f64>,
+        /// New lifetime in days, counted from its birth.
+        #[arg(long)]
+        ttl_days: Option<u32>,
+    },
+    /// Retire an agent before it meets its goal, leaving its legacy in legacy.md.
     Retire {
         /// Name of the agent.
         name: String,
+        /// Why it is retired, kept in its legacy.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Move an agent out to a bundle file. It stops living here; `habitat import`
+    /// brings it to life on another machine, where it resumes from its last step.
+    Move {
+        /// Name of the agent.
+        name: String,
+        /// Bundle file to write, for example `agent.habitat`.
+        #[arg(long, value_name = "FILE")]
+        to: PathBuf,
+    },
+    /// Bring an agent in from a bundle file made by `habitat move`.
+    Import {
+        /// The bundle file.
+        file: PathBuf,
     },
 }
 
@@ -317,7 +355,11 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             }
             for name in names {
                 let manifest = History::open(root, &name)?.manifest()?;
-                println!("{name:<24} {:?}", manifest.state);
+                let wake = manifest
+                    .wake_at
+                    .map(|at| format!(" until {at}"))
+                    .unwrap_or_default();
+                println!("{name:<24} {:?}{wake}", manifest.state);
             }
         }
         Command::Status { name } => {
@@ -462,9 +504,111 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             };
             demo::run(&mut runner, &options)?;
         }
-        Command::Move { .. } => return Ok(not_implemented("move")),
-        Command::Sleep { .. } => return Ok(not_implemented("sleep")),
-        Command::Retire { .. } => return Ok(not_implemented("retire")),
+        Command::Sleep {
+            name,
+            until,
+            reason,
+        } => {
+            let mut history = History::open(root, &name)?;
+            let manifest = history.manifest()?;
+            refuse_if(
+                &manifest,
+                &[LifecycleState::Retired, LifecycleState::Moving],
+                "sleep",
+            )?;
+            let at = when::format(when::parse(&until, when::now())?);
+            history.sleep(&at, reason.as_deref())?;
+            println!("`{name}` sleeps until {at}. `habitat run {name}` continues it after that.");
+        }
+        Command::Wake { name } => {
+            let mut history = History::open(root, &name)?;
+            let manifest = history.manifest()?;
+            if manifest.state != LifecycleState::Sleeping {
+                eprintln!(
+                    "habitat wake: `{name}` is not sleeping ({:?}).",
+                    manifest.state
+                );
+                return Ok(ExitCode::from(2));
+            }
+            history.wake()?;
+            println!("`{name}` is awake. `habitat run {name}` continues it.");
+        }
+        Command::Mutate {
+            name,
+            goal,
+            done,
+            add_budget,
+            ttl_days,
+        } => {
+            let mut history = History::open(root, &name)?;
+            let manifest = history.manifest()?;
+            refuse_if(&manifest, &[LifecycleState::Moving], "mutate")?;
+            if add_budget.is_some_and(|b| b < 0.0) {
+                return Err("--add-budget cannot be negative".into());
+            }
+            let limits = Limits {
+                budget_usd: manifest.limits.budget_usd + add_budget.unwrap_or(0.0),
+                ttl_days: ttl_days.unwrap_or(manifest.limits.ttl_days),
+            };
+            let first_step = history.last_step()?.map_or(1, |s| s + 1);
+            history.mutate(
+                Goal {
+                    objective: goal.clone(),
+                    done_when: done,
+                },
+                limits.clone(),
+                first_step,
+            )?;
+            println!(
+                "`{name}` has a new goal from step {first_step}: {goal}\nBudget ${:.2}, {} days. Its memory and files stay.",
+                limits.budget_usd, limits.ttl_days
+            );
+        }
+        Command::Retire { name, reason } => {
+            let mut history = History::open(root, &name)?;
+            let manifest = history.manifest()?;
+            refuse_if(
+                &manifest,
+                &[LifecycleState::Retired, LifecycleState::Moving],
+                "retire",
+            )?;
+            let legacy = lifecycle::compose_legacy(
+                &manifest,
+                &history.records()?,
+                Ending::RetiredByOwner(reason.as_deref()),
+                &history.dir().join("workspace"),
+                &when::format(when::now()),
+            );
+            let path = history.retire(&legacy)?;
+            println!("`{name}` is retired. Its legacy: {}", path.display());
+        }
+        Command::Move { name, to } => {
+            let mut history = History::open(root, &name)?;
+            let info = bundle::move_out(&mut history, &to, &body_label())?;
+            println!(
+                "`{}` moved out to {}. It no longer runs here.\nOn the other machine: habitat import {}",
+                info.name,
+                to.display(),
+                to.file_name().and_then(|n| n.to_str()).unwrap_or("<file>")
+            );
+        }
+        Command::Import { file } => {
+            let history = bundle::move_in(root, &file, &body_label())?;
+            let manifest = history.manifest()?;
+            println!(
+                "`{}` ({}) arrived, {:?}. History: {}",
+                manifest.name,
+                manifest.agent_id,
+                manifest.state,
+                history.dir().display()
+            );
+            if manifest.state != LifecycleState::Retired {
+                println!(
+                    "`habitat run {}` continues it from its last step.",
+                    manifest.name
+                );
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -488,12 +632,38 @@ fn run_agent(
 ) -> Result<ExitCode, Box<dyn Error>> {
     let history = History::open(root, name)?;
     let manifest = history.manifest()?;
-    if manifest.state == habitat_core::LifecycleState::Retired {
-        println!("`{name}` already met its goal and is retired.");
-        if let Some(summary) = finish_summary(&history)? {
-            println!("Its summary: {summary}");
+    let mut history = history;
+    match manifest.state {
+        LifecycleState::Retired => {
+            println!("`{name}` is retired.");
+            if let Some(summary) = finish_summary(&history)? {
+                println!("Its summary: {summary}");
+            }
+            println!(
+                "Its legacy: {}\nGive it a new goal with `habitat mutate {name} --goal ... --done ...`.",
+                history.dir().join("legacy.md").display()
+            );
+            return Ok(ExitCode::SUCCESS);
         }
-        return Ok(ExitCode::SUCCESS);
+        LifecycleState::Moving => {
+            println!(
+                "`{name}` has moved away from this machine. It lives wherever its bundle was imported."
+            );
+            return Ok(ExitCode::from(2));
+        }
+        LifecycleState::Sleeping => match &manifest.wake_at {
+            Some(at) if !when::has_passed(at) => {
+                println!(
+                    "`{name}` is asleep until {at}. Run it after that, or wake it now with `habitat wake {name}`."
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            _ => {
+                history.wake()?;
+                println!("`{name}` wakes up.");
+            }
+        },
+        _ => {}
     }
     let Some(spec) = mind.or(manifest.mind.clone()) else {
         eprintln!(
@@ -579,7 +749,14 @@ fn run_agent(
     );
     match result? {
         AgentEnd::Finished { summary } => {
-            println!("Goal met. `{name}` is now retired.\n{summary}");
+            println!(
+                "Goal met. `{name}` is now retired.\n{summary}\nLegacy: {}",
+                root.join(name).join("legacy.md").display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        AgentEnd::Sleeping { until } => {
+            println!("`{name}` is asleep until {until}. Run it after that time to continue.");
             Ok(ExitCode::SUCCESS)
         }
         AgentEnd::StepLimit { step } => {
@@ -643,7 +820,7 @@ fn print_event(event: AgentEvent<'_>) {
             let detail = if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
                 format!("error: {}", clip(error, 70))
             } else {
-                ["url", "path", "key", "summary"]
+                ["url", "path", "key", "until", "summary"]
                     .iter()
                     .find_map(|k| call.input.get(*k).and_then(|v| v.as_str()))
                     .map(|d| clip(d, 70))
@@ -752,15 +929,41 @@ fn summarize(record: &Record) -> String {
             &digest[..digest.len().min(15)]
         ),
         LogEntry::Mind { mind } => format!("mind       {mind}"),
+        LogEntry::Sleep { until, reason } => match reason {
+            Some(reason) => format!("sleep      until {until}: {reason}"),
+            None => format!("sleep      until {until}"),
+        },
+        LogEntry::Mutated {
+            goal, first_step, ..
+        } => format!("mutated    from step {first_step}: {}", goal.objective),
+        LogEntry::Legacy { text } => format!("legacy     {} chars", text.chars().count()),
     };
     format!("{:>5}  {}  {detail}", record.seq, record.at)
 }
 
-fn not_implemented(command: &str) -> ExitCode {
-    eprintln!(
-        "habitat {command}: not implemented yet. Follow progress at https://github.com/LuisCarvaja/habitat"
-    );
-    ExitCode::from(2)
+/// Refuses a command in some states.
+fn refuse_if(
+    manifest: &habitat_core::history::Manifest,
+    states: &[LifecycleState],
+    command: &str,
+) -> Result<(), Box<dyn Error>> {
+    if states.contains(&manifest.state) {
+        let why = match manifest.state {
+            LifecycleState::Moving => "it has moved away from this machine",
+            LifecycleState::Retired => "it is retired; give it a new goal with `habitat mutate`",
+            _ => "of its current state",
+        };
+        return Err(format!("cannot {command} `{}`: {why}", manifest.name).into());
+    }
+    Ok(())
+}
+
+/// How this machine is named in move records.
+fn body_label() -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "this-machine".into());
+    format!("local:{host}")
 }
 
 /// `$HABITAT_HOME/agents`, or `~/.habitat/agents`.
@@ -905,5 +1108,107 @@ mod tests {
             mind: Some("nonsense".into()),
         };
         assert!(execute(bad, root.path()).is_err());
+    }
+
+    #[test]
+    fn lifecycle_commands_work_end_to_end() {
+        let root = tempfile::tempdir().unwrap();
+        let ok = |command: Command| execute(command, root.path()).unwrap();
+        ok(Command::Create {
+            name: Some("life".into()),
+            from: None,
+            goal: Some("g".into()),
+            done: Some("d".into()),
+            budget: Some(1.0),
+            ttl_days: None,
+            mind: None,
+        });
+        assert_eq!(
+            ok(Command::Sleep {
+                name: "life".into(),
+                until: "1w".into(),
+                reason: Some("waiting".into()),
+            }),
+            ExitCode::SUCCESS
+        );
+        let manifest = History::open(root.path(), "life")
+            .unwrap()
+            .manifest()
+            .unwrap();
+        assert_eq!(manifest.state, LifecycleState::Sleeping);
+        assert!(manifest.wake_at.is_some());
+        assert_eq!(
+            ok(Command::Wake {
+                name: "life".into()
+            }),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            ok(Command::Wake {
+                name: "life".into()
+            }),
+            ExitCode::from(2),
+            "not sleeping"
+        );
+
+        ok(Command::Retire {
+            name: "life".into(),
+            reason: Some("Testing".into()),
+        });
+        let legacy = std::fs::read_to_string(root.path().join("life/legacy.md")).unwrap();
+        assert!(legacy.contains("**Retired by its owner.** Testing"));
+        assert!(
+            execute(
+                Command::Retire {
+                    name: "life".into(),
+                    reason: None
+                },
+                root.path()
+            )
+            .is_err()
+        );
+
+        ok(Command::Mutate {
+            name: "life".into(),
+            goal: "g2".into(),
+            done: "d2".into(),
+            add_budget: Some(2.0),
+            ttl_days: None,
+        });
+        let manifest = History::open(root.path(), "life")
+            .unwrap()
+            .manifest()
+            .unwrap();
+        assert_eq!(manifest.state, LifecycleState::Working);
+        assert_eq!(manifest.limits.budget_usd, 3.0);
+
+        let bundle = root.path().join("life.habitat");
+        ok(Command::Move {
+            name: "life".into(),
+            to: bundle.clone(),
+        });
+        assert!(
+            execute(
+                Command::Sleep {
+                    name: "life".into(),
+                    until: "1h".into(),
+                    reason: None
+                },
+                root.path()
+            )
+            .is_err(),
+            "a moved agent does not live here"
+        );
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(
+            execute(Command::Import { file: bundle }, other.path()).unwrap(),
+            ExitCode::SUCCESS
+        );
+        let arrived = History::open(other.path(), "life")
+            .unwrap()
+            .manifest()
+            .unwrap();
+        assert_eq!(arrived.goal.objective, "g2");
+        assert_eq!(arrived.state, LifecycleState::Working);
     }
 }

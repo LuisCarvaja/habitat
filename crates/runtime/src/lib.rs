@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub mod agent;
+pub mod lifecycle;
 pub mod memory;
 pub mod tools;
 
@@ -215,10 +216,15 @@ impl Runner {
         self.budget_usd - self.spent_usd
     }
 
-    /// Marks the agent as retired: its goal is met. A retired agent does not run again.
-    pub fn retire(&mut self) -> Result<(), RunError> {
-        self.history.set_state(LifecycleState::Retired)?;
-        Ok(())
+    /// Retires the agent with its legacy. A retired agent does not run
+    /// again unless it is given a new goal.
+    pub fn retire(&mut self, legacy: &str) -> Result<std::path::PathBuf, RunError> {
+        Ok(self.history.retire(legacy)?)
+    }
+
+    /// Puts the agent to sleep until `until` (RFC 3339).
+    pub fn sleep(&mut self, until: &str, reason: Option<&str>) -> Result<(), RunError> {
+        Ok(self.history.sleep(until, reason)?)
     }
 
     /// Dollars spent on models, from answers whose cost is known.
