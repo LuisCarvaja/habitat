@@ -1,0 +1,18 @@
+# Files on disk
+
+```text
+~/.habitat/                  or HABITAT_HOME, or --home
+  agents/<name>/
+    agent.json               who it is: id, goal, limits, state, mind
+    log/000000.jsonl         every step, one JSON line each, append-only
+    workspace/               what it works on and produces
+    legacy.md                written when it retires
+    vm-console.log           the VM's console, for troubleshooting
+    vm-qemu.log              QEMU's own messages
+  identity.txt               this machine's private key (keep private, back up)
+  grants.json                permissions on this machine
+  images/x86_64/             the VM's Linux image
+```
+
+The format of `agent.json` and the log is a public, versioned
+specification: [History format v0](../spec/history-v0.md).

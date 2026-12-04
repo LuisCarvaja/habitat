@@ -4,7 +4,7 @@ An agent that runs for hours or weeks cannot send its whole past to the
 model on every step: the cost grows with every step and eventually the model's
 context is full. Habitat gives agents two layers of memory, both kept in the
 log so they move with the agent.
-Code: [`crates/runtime/src/memory.rs`](../../crates/runtime/src/memory.rs).
+Code: [`crates/runtime/src/memory.rs`](https://github.com/LuisCarvaja/habitat/blob/main/crates/runtime/src/memory.rs).
 Decision: [0006: Memory](../decisions/0006-memory.md).
 
 ## Working memory

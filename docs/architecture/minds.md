@@ -3,8 +3,8 @@
 A mind is the model an agent thinks with. Minds are swappable: an agent can
 start with Claude and continue with a local model, because what it needs to
 continue lives in its history, not in the model.
-Code: [`crates/minds`](../../crates/minds/src/lib.rs) and `Runner::model_step`
-in [`crates/runtime`](../../crates/runtime/src/lib.rs).
+Code: [`crates/minds`](https://github.com/LuisCarvaja/habitat/blob/main/crates/minds/src/lib.rs) and `Runner::model_step`
+in [`crates/runtime`](https://github.com/LuisCarvaja/habitat/blob/main/crates/runtime/src/lib.rs).
 Decision: [0004: Swappable minds and model cost](../decisions/0004-minds.md).
 
 ## Providers

@@ -2,8 +2,8 @@
 
 The agent loop lets an agent work on its own: its mind chooses tools, the
 runner runs them, until the agent says its goal is met.
-Code: [`crates/runtime/src/agent.rs`](../../crates/runtime/src/agent.rs) and
-[`crates/runtime/src/tools.rs`](../../crates/runtime/src/tools.rs).
+Code: [`crates/runtime/src/agent.rs`](https://github.com/LuisCarvaja/habitat/blob/main/crates/runtime/src/agent.rs) and
+[`crates/runtime/src/tools.rs`](https://github.com/LuisCarvaja/habitat/blob/main/crates/runtime/src/tools.rs).
 Decision: [0005: The agent loop](../decisions/0005-agent-loop.md).
 
 ## Defining an agent

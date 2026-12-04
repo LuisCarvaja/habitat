@@ -1,4 +1,4 @@
-//! Local storage of an agent's history, following `spec/history-v0.md`.
+//! Local storage of an agent's history, following `docs/spec/history-v0.md`.
 //!
 //! Layout under a root directory (by default `~/.habitat/agents`):
 //!

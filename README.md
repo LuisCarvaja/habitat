@@ -7,7 +7,7 @@ history and move between your laptop, your own servers and any cloud, without
 losing its memory, its work or its sessions.
 
 > **Status: pre-alpha.** Nothing here is ready to use yet. We are designing in
-> the open. Read the [history format draft](spec/history-v0.md), open an issue,
+> the open. Read the [history format draft](docs/spec/history-v0.md), open an issue,
 > or star the repo to follow along.
 
 ## The idea
@@ -29,7 +29,7 @@ Because the history lives apart from the body, an agent can:
 
 ## What it looks like
 
-New here? Start with the [guide](docs/guide.md): every command, with examples.
+Documentation: **https://luiscarvaja.github.io/habitat/** (sources in [docs/](docs/)).
 
 You write the agent in Markdown: the settings Habitat enforces in the
 frontmatter, your prompt in the body. Habitat runs it.

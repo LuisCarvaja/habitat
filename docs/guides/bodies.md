@@ -1,0 +1,60 @@
+# Bodies: VM or host
+
+| | `vm` (default) | `host` |
+| --- | --- | --- |
+| Where | Its own Linux VM | Your computer, as you |
+| Sees | Only its workspace | What you grant |
+| Network | No network card in the VM; `web.fetch` runs outside it, within `allow_domains` | `shell` reaches whatever you can |
+| `shell` | Always, isolated (Linux, busybox) | Only with your grant |
+| Good for | Browsing, long tasks, code you do not trust | Automating your own work on your files |
+
+```bash
+habitat run notes               # in a VM
+habitat run notes --body host   # on your computer
+```
+
+Or set `body: vm` or `body: host` in the definition.
+
+## The VM
+
+Each run starts a fresh VM with QEMU and your platform's hypervisor (WHPX on
+Windows, KVM on Linux, HVF on macOS), with:
+
+- **no network card**: nothing inside the VM reaches the network;
+- **only the workspace**: before each command your copy of the workspace goes
+  into the VM, and after it the VM's copy comes back, deletions included;
+- **a throwaway life**: the VM is discarded at the end of the run; the
+  history and the workspace remain.
+
+The agent is told where it runs, so it knows it has a Linux shell without
+network. If the VM does not start, read `vm-qemu.log` and `vm-console.log`
+in the agent's folder. `habitat bodies` shows what your machine can use and
+what is missing.
+
+How it works inside: [Bodies architecture](../architecture/bodies.md).
+
+## The host and its permissions
+
+On the host the agent acts as you, so it needs your grant for anything
+beyond its workspace:
+
+```bash
+habitat grant notes --shell --read ~/Documents/taxes --write ~/Documents/drafts
+habitat status notes            # Grants: read:..., shell, write:...
+habitat revoke notes --shell    # without options: all of them
+```
+
+| Permission | Allows |
+| --- | --- |
+| `--shell` | Running commands as you (`cmd /C` on Windows, `sh -c` elsewhere) |
+| `--browser` | Opening pages in your browser |
+| `--read DIR` | Reading files under `DIR` with absolute paths |
+| `--write DIR` | Reading and changing files under `DIR` |
+
+- Grants belong to this machine: they never travel with the agent, and are
+  dropped when it moves away or retires.
+- Tools check grants on every call: a `revoke` stops the agent at its next
+  action, even mid-run.
+- Every grant and revoke is recorded in the agent's log.
+- Pages and files the agent reads can try to steer it. Grant only what the
+  task needs, and prefer the VM when it is enough.

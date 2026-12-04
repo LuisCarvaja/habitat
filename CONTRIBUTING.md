@@ -6,7 +6,7 @@ contributions right now are **feedback on the design** and **real use cases**.
 ## Ways to help
 
 - **Tell us how you run agents today.** Open a [use case discussion](https://github.com/LuisCarvaja/habitat/discussions).
-- **Review the history format.** Comment on [spec/history-v0.md](spec/history-v0.md) through an issue or a pull request.
+- **Review the history format.** Comment on [docs/spec/history-v0.md](docs/spec/history-v0.md) through an issue or a pull request.
 - **Request an integration.** Use the "Integration request" issue template.
 - **Report bugs** once there is something to run.
 - **Send code.** Look for issues labeled `good first issue`.
@@ -52,3 +52,15 @@ This adds a `Signed-off-by: Your Name <you@example.com>` line to the commit.
 ## Code of conduct
 
 Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Documentation
+
+The documentation site is built from [docs/](docs/) with MkDocs Material and
+published from `main`. Preview it while you write:
+
+```bash
+pip install -r requirements-docs.txt
+mkdocs serve
+```
+
+Update the docs in the same pull request as the code they describe.

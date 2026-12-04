@@ -1,0 +1,82 @@
+# Defining agents
+
+An agent is defined in Markdown: settings in the frontmatter on top, the
+prompt you write below. Habitat adds only facts (date, goal, budget, where it
+runs, its tools), never behavior.
+
+```markdown
+---
+name: hn-digest
+description: Daily digest of the top Hacker News stories
+mind: openrouter/deepseek/deepseek-v4.1-flash-1017
+goal: Summarize today's top 5 stories on https://news.ycombinator.com
+done_when: report.md has, for each story, a title, links and a summary
+budget_usd: 1
+ttl_days: 1
+tools: [web.fetch, file.write, file.read, memory.save]
+reasoning: medium
+---
+# Role
+
+You are a tech news analyst writing for busy engineers.
+```
+
+```bash
+habitat create --from hn-digest.md
+habitat run hn-digest
+```
+
+Flags given to `create` win over the file.
+
+## Settings
+
+| Key | Meaning |
+| --- | --- |
+| `name`, `description` | Name (a-z, 0-9, `-`, `_`, up to 64) and a one-line description |
+| `mind` | Default model, for example `openrouter/<vendor>/<model>` |
+| `goal`, `done_when` | What to achieve, and how you will check it. Fixed at creation; change them with `mutate` |
+| `budget_usd`, `ttl_days` | Spend limit (default 10) and lifetime (default 30) |
+| `tools` | Tools it may use; all if omitted. `finish` is always available |
+| `allow_domains` | Domains `web.fetch` may reach; `*` or omitted means any |
+| `body` | `vm` (default) or `host` |
+| `reasoning` | Reasoning effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `compact_at` | Summarize older steps past this many tokens |
+| `context_window` | The model's context window, for providers that do not publish it |
+| `max_steps` | Stop after this many steps per run |
+
+Unknown keys are an error, so typos do not pass silently. Full format:
+[Agent definition](../architecture/agent-definition.md).
+
+## AGENTS.md
+
+A plain [AGENTS.md](https://agents.md) works as a definition: pass the goal
+with flags.
+
+```bash
+habitat create helper --from AGENTS.md --goal "..." --done "..."
+```
+
+An `AGENTS.md` inside the agent's workspace is read as project context on
+every run, as other agent tools do.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `web.fetch` | Reads a web page as text, keeping its links |
+| `file.read`, `file.write` | Reads and writes files in its workspace |
+| `shell` | Runs commands: in its VM, or on your computer with your grant |
+| `memory.save`, `memory.forget` | Keeps or drops facts to remember |
+| `sleep` | Sleeps until a time |
+| `finish` | Declares the goal met; the agent retires |
+| `browser.open` | Opens a page in your browser (host only, with your grant) |
+
+## Changing a definition
+
+```bash
+habitat set hn-digest --from hn-digest.md    # new prompt, same goal
+habitat set hn-digest --mind anthropic/claude-sonnet-5-5
+habitat mutate hn-digest --from show-hn.md   # new goal and prompt together
+```
+
+Every change is kept in the agent's log.

@@ -4,7 +4,7 @@
 //! types that make up that history and travel with the agent between bodies:
 //! the goal and lifecycle, the append-only log, and references to secrets.
 //!
-//! The on-disk format is described in `spec/history-v0.md`. Everything here is
+//! The on-disk format is described in `docs/spec/history-v0.md`. Everything here is
 //! pre-alpha and will change.
 
 use serde::{Deserialize, Serialize};

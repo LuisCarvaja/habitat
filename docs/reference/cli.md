@@ -1,0 +1,267 @@
+# Command reference
+
+Generated from `habitat <command> --help`. Every command also takes
+`--home DIR` (same as `HABITAT_HOME`, default `~/.habitat`).
+
+## Create and configure
+
+### `habitat create`
+
+```text
+Create an agent from flags, from a definition file, or both (flags win)
+
+Usage: habitat create [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Name of the agent (a-z, 0-9, `-`, `_`). Can come from the file's `name`
+
+Options:
+      --from <FILE>          A Markdown definition: optional frontmatter (goal, done_when, mind, budget_usd, tools, ...) and a body with the agent's prompt. A plain AGENTS.md works too
+      --goal <GOAL>          What the agent should achieve
+      --done <DONE>          How its owner checks that the goal is met
+      --budget <BUDGET>      Maximum spend in US dollars (default 10)
+      --ttl-days <TTL_DAYS>  Maximum lifetime in days (default 30)
+      --mind <MIND>          Default mind, for example `openrouter/<vendor>/<model>`
+```
+
+### `habitat set`
+
+```text
+Update an agent's definition or default mind. Every change is kept in the log
+
+Usage: habitat set [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --from <FILE>  A new definition file. Its goal, done condition, budget and lifetime, if set, must match the agent's: those are fixed at creation
+      --mind <MIND>  New default mind
+```
+
+## Run and watch
+
+### `habitat run`
+
+```text
+Run an agent in a body with a given mind
+
+Usage: habitat run [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --body <BODY>            Where it runs: `vm` (its own VM: no network card, sees only its workspace) or `host` (on this computer, as you, with your grants). Defaults to the definition's `body`, else `vm` [possible values: host, vm]
+      --mind <MIND>            Model to think with, for this run: `anthropic/<model>`, `openai/<model>`, `openrouter/<vendor>/<model>`, `fireworks/<model>` or `ollama/<model>`. Defaults to the agent's own mind. With --demo, it writes the summary in step 5
+      --max-steps <STEP>       Stop after this step number, counting steps already in the log (default 60)
+      --reasoning <EFFORT>     Ask the mind to reason with this effort before each answer. Supported by OpenRouter and OpenAI-style providers [possible values: none, minimal, low, medium, high, xhigh, max]
+      --compact-at <TOKENS>    Summarize older steps when the conversation passes this many tokens, estimated. Default: a quarter of the model's context window, from 8000 to 128000 (24000 when the window is unknown)
+      --allow-domain <DOMAIN>  Only let `web.fetch` reach this domain and its subdomains. Repeat for more. Overrides the definition's `allow_domains`. Without either, any domain is allowed
+      --price-in <USD>         Price of the mind's input, in US dollars per million tokens. Used for the budget
+      --price-out <USD>        Price of the mind's output, in US dollars per million tokens. Used for the budget
+      --demo                   Run the built-in demo plan (simulated, no model or network needed)
+      --crash-after <STEP>     Demo only: exit right after this step is recorded
+      --crash-during <STEP>    Demo only: exit in the middle of this step, after its intent and before its result
+      --delay-ms <MS>          Demo only: pause before each executed step, in milliseconds [default: 400]
+```
+
+### `habitat list`
+
+```text
+List agents
+
+Usage: habitat list [OPTIONS]
+
+Options:
+```
+
+### `habitat status`
+
+```text
+Show an agent's goal, state and progress
+
+Usage: habitat status [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+```
+
+### `habitat log`
+
+```text
+Show an agent's log
+
+Usage: habitat log [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --json        Print raw JSON lines instead of a table
+```
+
+### `habitat memory`
+
+```text
+Show what an agent remembers: its facts and its latest summary
+
+Usage: habitat memory [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+```
+
+## Lifecycle
+
+### `habitat sleep`
+
+```text
+Put an agent to sleep until a time. `run` continues it after that time
+
+Usage: habitat sleep [OPTIONS] --until <UNTIL> <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --until <UNTIL>    When to wake: 2026-12-05T08:00:00Z, 2026-12-05, or a duration such as 2h, 3d, 1w
+      --reason <REASON>  Why it sleeps, kept in the log
+```
+
+### `habitat wake`
+
+```text
+Wake a sleeping agent now
+
+Usage: habitat wake [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+```
+
+### `habitat mutate`
+
+```text
+Give an agent a new goal. Its history, memory and files stay; a retired agent comes back to work. The change is kept in the log
+
+Usage: habitat mutate [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --from <FILE>          A new definition for the new goal: its frontmatter `goal`, `done_when`, `budget_usd`, `ttl_days` and `mind` apply, and its body becomes the prompt
+      --goal <GOAL>          The new goal (or `goal` in the definition)
+      --done <DONE>          How its owner will check the new goal (or `done_when` in the definition)
+      --add-budget <USD>     Dollars to add to its budget
+      --ttl-days <TTL_DAYS>  New lifetime in days, counted from its birth
+```
+
+### `habitat retire`
+
+```text
+Retire an agent before it meets its goal, leaving its legacy in legacy.md
+
+Usage: habitat retire [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --reason <REASON>  Why it is retired, kept in its legacy
+```
+
+## Move between machines
+
+### `habitat move`
+
+```text
+Move an agent out to a bundle file. It stops living here; `habitat import` brings it to life on another machine, where it resumes from its last step
+
+Usage: habitat move [OPTIONS] --to <FILE> <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --to <FILE>             Bundle file to write, for example `agent.habitat`
+      --recipient <KEY|FILE>  Encrypt to this public key (`age1pq1...`, from `habitat key` on the receiving machine) or to the keys in this file. Repeat for several. Without it, the bundle is locked with a passphrase
+      --no-encrypt            Write the bundle without encryption. Anyone with the file can read the agent
+```
+
+### `habitat import`
+
+```text
+Bring an agent in from a bundle file made by `habitat move`
+
+Usage: habitat import [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The bundle file
+
+Options:
+      --identity <FILE>  Identity file to open bundles encrypted to a key. Defaults to this machine's key (see `habitat key`)
+```
+
+### `habitat key`
+
+```text
+Print this machine's public key, creating its key the first time. Other machines encrypt bundles to it with `habitat move --recipient`
+
+Usage: habitat key [OPTIONS]
+
+Options:
+```
+
+## Bodies and permissions
+
+### `habitat bodies`
+
+```text
+Show where agents can run on this machine: the host, and which VM backends are ready or what each one is missing
+
+Usage: habitat bodies [OPTIONS]
+
+Options:
+```
+
+### `habitat grant`
+
+```text
+Let an agent reach beyond its workspace on this machine, as you: run a shell, open pages in your browser, read or write a folder. Recorded in its log; dropped when it moves away or retires
+
+Usage: habitat grant [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --shell        Run programs in a shell, as you
+      --browser      Open pages in your browser (`browser.open`)
+      --read <DIR>   Read files in this folder. Repeat for several
+      --write <DIR>  Read and write files in this folder. Repeat for several
+```
+
+### `habitat revoke`
+
+```text
+Take permissions back. Without options, takes them all
+
+Usage: habitat revoke [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the agent
+
+Options:
+      --shell        The shell permission
+      --browser      The browser permission
+      --read <DIR>   A folder given with --read
+      --write <DIR>  A folder given with --write
+```
