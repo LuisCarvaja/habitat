@@ -14,8 +14,9 @@ exactly after a crash.
 
 1. **Summaries written by the agent's own mind.** When the conversation
    passes a threshold, older messages are replaced by a summary the mind
-   writes. The newest messages stay intact, and the cut never separates a
-   tool call from its result.
+   writes. The newest messages that fit in half the threshold stay intact
+   (at least the latest turn), and the cut never separates a tool call from
+   its result.
 2. **A summary is a recorded step** (`model_call` with `"purpose":
    "compact"`). On resume it is replayed at the same step, so the rebuilt
    conversation is identical.

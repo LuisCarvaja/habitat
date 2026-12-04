@@ -138,13 +138,22 @@ pub fn estimate_tokens(messages: &[Message]) -> u64 {
 
 /// Where to cut the conversation: messages before the returned index are
 /// summarized, the rest is kept. The kept part starts with an assistant
-/// message, so tool calls and their results stay together, and holds at least
-/// `keep_recent` messages. `None` if there is nothing to summarize.
-pub fn split_point(messages: &[Message], keep_recent: usize) -> Option<usize> {
-    let latest = messages.len().checked_sub(keep_recent.max(1))?;
-    (2..=latest)
-        .rev()
-        .find(|&i| messages[i].role == "assistant")
+/// message, so tool calls and their results stay together. It holds at least
+/// `min_keep` messages, and as many more recent messages as fit in
+/// `tail_budget` tokens, so that after a summary the conversation is well
+/// under the threshold and the agent does not summarize again right away.
+/// `None` if there is nothing to summarize.
+pub fn split_point(messages: &[Message], min_keep: usize, tail_budget: u64) -> Option<usize> {
+    let latest = messages.len().checked_sub(min_keep.max(1))?;
+    let candidates: Vec<usize> = (2..=latest)
+        .filter(|&i| messages[i].role == "assistant")
+        .collect();
+    // The earliest cut whose kept part fits; otherwise the latest cut.
+    candidates
+        .iter()
+        .copied()
+        .find(|&i| estimate_tokens(&messages[i..]) <= tail_budget)
+        .or_else(|| candidates.last().copied())
 }
 
 /// Whether to summarize now: the conversation passed `threshold` tokens and
@@ -315,13 +324,19 @@ mod tests {
         for i in 0..5 {
             messages.extend(turn(i));
         }
-        // 11 messages: user, then 5 x (assistant, user).
-        let cut = split_point(&messages, 4).unwrap();
+        // 11 messages: user, then 5 x (assistant, user), about 110 tokens per turn.
+        let cut = split_point(&messages, 2, 0).unwrap();
+        assert_eq!(cut, 9, "nothing fits the budget: keep only the last turn");
+        let cut = split_point(&messages, 2, 250).unwrap();
+        assert_eq!(cut, 7, "two turns fit in 250 tokens");
         assert_eq!(messages[cut].role, "assistant");
-        assert!(messages.len() - cut >= 4);
-        assert_eq!(cut, 7);
+        let cut = split_point(&messages, 2, 10_000).unwrap();
         assert_eq!(
-            split_point(&messages[..3], 4),
+            cut, 3,
+            "everything fits: still summarize at least the first turn"
+        );
+        assert_eq!(
+            split_point(&messages[..3], 2, 0),
             None,
             "too little to summarize"
         );

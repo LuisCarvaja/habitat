@@ -24,7 +24,8 @@ pub struct AgentConfig {
     /// Summarize older steps once the conversation is larger than this many
     /// tokens (estimated).
     pub compact_at_tokens: u64,
-    /// Messages always kept as they are when summarizing.
+    /// Messages always kept as they are when summarizing. More recent
+    /// messages are kept too, as long as they fit in half the threshold.
     pub keep_recent: usize,
     /// Tools the agent may use, from its definition. `None` allows all.
     /// `finish` is always allowed.
@@ -48,7 +49,7 @@ impl Default for AgentConfig {
             max_steps: 60,
             max_tokens: 4096,
             compact_at_tokens: 24_000,
-            keep_recent: 6,
+            keep_recent: 2,
             allowed_tools: None,
         }
     }
@@ -212,7 +213,8 @@ pub fn run(
 
         // Compact: a recorded summary is replayed where it was taken; a new
         // one is taken when the conversation is too large.
-        let mut cut = memory::split_point(&messages, config.keep_recent);
+        let mut cut =
+            memory::split_point(&messages, config.keep_recent, config.compact_at_tokens / 2);
         let compact = match runner.recorded_purpose(step) {
             Some(purpose) => purpose == memory::COMPACT,
             None if runner.recorded_answer(step).is_some() => false,

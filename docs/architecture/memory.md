@@ -13,9 +13,14 @@ The conversation sent to the model. When it passes a threshold
 (`--compact-at`, 24,000 estimated tokens by default), the loop takes a
 **compact** step:
 
-1. It cuts the conversation in two. The newest messages, at least 6, stay as
-   they are; the cut always falls before a model answer, so tool calls and
-   their results stay together.
+1. It cuts the conversation in two. It keeps at least the latest turn, plus as
+   many recent messages as fit in half the threshold; the cut always falls
+   before a model answer, so tool calls and their results stay together.
+   Keeping the recent part small leaves the conversation well under the
+   threshold after the summary, so the agent does not summarize again right
+   away. (The first version kept the last 6 messages whatever their size; in a
+   real run that left 24k tokens after a summary and triggered a second one
+   three steps later.)
 2. It asks the mind to summarize the older part: what was done, every finding
    with exact values, what failed, and what is left.
 3. The conversation becomes: the opening message with the summary, followed by
