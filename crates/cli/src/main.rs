@@ -10,6 +10,7 @@ mod demo;
 use habitat_broker::EgressPolicy;
 use habitat_minds::{HttpMind, Mind, Pricing};
 use habitat_runtime::agent::{self, AgentConfig, AgentEnd, AgentEvent, AgentSpec};
+use habitat_runtime::memory::{self, Recall};
 use habitat_runtime::{Outcome, tools};
 
 use clap::{Parser, Subcommand};
@@ -77,6 +78,11 @@ enum Command {
         /// Name of the agent.
         name: String,
     },
+    /// Show what an agent remembers: its facts and its latest summary.
+    Memory {
+        /// Name of the agent.
+        name: String,
+    },
     /// Show an agent's log.
     Log {
         /// Name of the agent.
@@ -100,6 +106,9 @@ enum Command {
         /// Stop after this step number, counting steps already in the log.
         #[arg(long, default_value_t = 60, value_name = "STEP")]
         max_steps: u64,
+        /// Summarize older steps when the conversation passes this many tokens (estimated).
+        #[arg(long, default_value_t = 24_000, value_name = "TOKENS")]
+        compact_at: u64,
         /// Only let `web.fetch` reach this domain and its subdomains. Repeat for more.
         /// Without it, any domain is allowed.
         #[arg(long = "allow-domain", value_name = "DOMAIN")]
@@ -159,6 +168,15 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
+            if let Some(CoreError::NotFound(name)) = err.downcast_ref::<CoreError>() {
+                eprintln!("Looked in: {}", root.display());
+                eprintln!(
+                    "Create it with `habitat create {name} --goal ... --done ...`, or see existing agents with `habitat list`."
+                );
+                eprintln!(
+                    "Agents live in $HABITAT_HOME/agents if HABITAT_HOME is set, otherwise in ~/.habitat/agents."
+                );
+            }
             ExitCode::FAILURE
         }
     }
@@ -267,6 +285,22 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             let plural = if records.len() == 1 { "" } else { "s" };
             println!("Log:      {} record{plural}", records.len());
         }
+        Command::Memory { name } => {
+            let history = History::open(root, &name)?;
+            let Recall { facts, summary } = memory::recall(&history.records()?);
+            if facts.is_empty() {
+                println!("Facts: none saved yet.");
+            } else {
+                println!("Facts ({}):", facts.len());
+                for (key, value) in facts.iter() {
+                    println!("  {key}: {value}");
+                }
+            }
+            match summary {
+                Some((step, text)) => println!("\nLatest summary (step {step}):\n{text}"),
+                None => println!("\nNo summary yet: the conversation has not been compacted."),
+            }
+        }
         Command::Log { name, json } => {
             let history = History::open(root, &name)?;
             for record in history.records()? {
@@ -284,6 +318,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             name,
             mind,
             max_steps,
+            compact_at,
             allow_domains,
             price_in,
             price_out,
@@ -300,7 +335,10 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                     mind,
                     price_in,
                     price_out,
-                    max_steps,
+                    RunLimits {
+                        max_steps,
+                        compact_at,
+                    },
                     allow_domains,
                 );
             }
@@ -323,6 +361,12 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
     Ok(ExitCode::SUCCESS)
 }
 
+/// Limits for one run of the agent loop.
+struct RunLimits {
+    max_steps: u64,
+    compact_at: u64,
+}
+
 /// Runs the agent loop with a real mind and the built-in tools.
 fn run_agent(
     root: &std::path::Path,
@@ -330,7 +374,7 @@ fn run_agent(
     mind: Option<String>,
     price_in: Option<f64>,
     price_out: Option<f64>,
-    max_steps: u64,
+    limits: RunLimits,
     allow_domains: Vec<String>,
 ) -> Result<ExitCode, Box<dyn Error>> {
     let history = History::open(root, name)?;
@@ -370,7 +414,8 @@ fn run_agent(
         instructions: instructions.as_deref(),
     };
     let config = AgentConfig {
-        max_steps,
+        max_steps: limits.max_steps,
+        compact_at_tokens: limits.compact_at,
         ..AgentConfig::default()
     };
     let result = agent::run(
@@ -402,6 +447,20 @@ fn run_agent(
 
 fn print_event(event: AgentEvent<'_>) {
     match event {
+        AgentEvent::Compacted {
+            step,
+            outcome,
+            tokens_before,
+            tokens_after,
+            cost_usd,
+        } => {
+            let cost = cost_usd.map(|c| format!(" (${c:.4})")).unwrap_or_default();
+            println!(
+                "  step {step:<3} {:<12} {:<9} memory summarized: ~{tokens_before} -> ~{tokens_after} tokens{cost}",
+                "compact",
+                how(outcome)
+            );
+        }
         AgentEvent::Thought {
             step,
             outcome,
@@ -438,7 +497,7 @@ fn print_event(event: AgentEvent<'_>) {
             let detail = if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
                 format!("error: {}", clip(error, 70))
             } else {
-                ["url", "path", "summary"]
+                ["url", "path", "key", "summary"]
                     .iter()
                     .find_map(|k| call.input.get(*k).and_then(|v| v.as_str()))
                     .map(|d| clip(d, 70))
@@ -523,7 +582,15 @@ fn summarize(record: &Record) -> String {
         LogEntry::StepIntent { step, description } => {
             format!("intent     step {step}: {description}")
         }
-        LogEntry::ModelCall { step, mind, .. } => format!("model      step {step}: {mind}"),
+        LogEntry::ModelCall {
+            step,
+            mind,
+            purpose,
+            ..
+        } => match purpose {
+            Some(purpose) => format!("model      step {step}: {mind} ({purpose})"),
+            None => format!("model      step {step}: {mind}"),
+        },
         LogEntry::ToolCall { step, tool, .. } => format!("tool       step {step}: {tool}"),
         LogEntry::Moved { from_body, to_body } => format!("moved      {from_body} -> {to_body}"),
         LogEntry::State { state } => format!("state      {state:?}"),
@@ -607,9 +674,21 @@ mod tests {
             mind: None,
             instructions: Some(instructions.clone()),
         };
-        execute(create, root.path()).unwrap();
+        assert_eq!(execute(create, root.path()).unwrap(), ExitCode::SUCCESS);
         let run = |root: &std::path::Path| {
-            run_agent(root, "a", None, None, None, 10, Vec::new()).unwrap()
+            run_agent(
+                root,
+                "a",
+                None,
+                None,
+                None,
+                RunLimits {
+                    max_steps: 10,
+                    compact_at: 24_000,
+                },
+                Vec::new(),
+            )
+            .unwrap()
         };
         assert_eq!(run(root.path()), ExitCode::from(2));
 

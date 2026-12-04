@@ -90,6 +90,10 @@ pub enum LogEntry {
         mind: String,
         request_digest: String,
         response: serde_json::Value,
+        /// Why the model was called, when it was not to decide the next
+        /// action. `compact` marks a call that summarized the agent's memory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<String>,
     },
     /// A tool call and its recorded result.
     ToolCall {

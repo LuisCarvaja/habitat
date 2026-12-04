@@ -37,6 +37,7 @@ The system prompt is built from the agent's definition:
 3. Its budget, and the rule to call `finish` only when the done condition is met.
 4. Its tools.
 5. Its instructions, under "Instructions from your owner".
+6. Its facts, under "What you remember" (see [memory.md](memory.md)).
 
 The conversation starts with one user message ("Start working on your goal
 now.") and grows with each answer and each tool result.
@@ -76,6 +77,8 @@ flowchart TD
 | `web.fetch` | Read | GET a page and return its text, HTML tags removed, cut at 12,000 characters |
 | `file.read` | Read | Read a file from the agent's workspace |
 | `file.write` | External | Write a file in the agent's workspace |
+| `memory.save` | Read | Remember a fact (see [memory.md](memory.md)) |
+| `memory.forget` | Read | Forget a fact |
 | `finish` | Read | Declare the goal met, with a summary |
 
 The workspace is `<agent folder>/workspace`. File paths must be relative and
@@ -89,7 +92,5 @@ CLI process on your machine.
 ## Not built yet
 
 - A browser tool (Chromium in the body).
-- Memory: today the whole conversation is sent each time, so very long runs
-  grow expensive. Layered memory with compaction comes next.
 - Running tools inside a microVM body.
 - Asking a human before a risky external action.

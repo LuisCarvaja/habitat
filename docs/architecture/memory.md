@@ -1,0 +1,68 @@
+# Memory
+
+An agent that runs for hours or weeks cannot send its whole past to the
+model on every step: the cost grows with every step and eventually the model's
+context is full. Habitat gives agents two layers of memory, both kept in the
+log so they move with the agent.
+Code: [`crates/runtime/src/memory.rs`](../../crates/runtime/src/memory.rs).
+Decision: [0006: Memory](../decisions/0006-memory.md).
+
+## Working memory
+
+The conversation sent to the model. When it passes a threshold
+(`--compact-at`, 24,000 estimated tokens by default), the loop takes a
+**compact** step:
+
+1. It cuts the conversation in two. The newest messages, at least 6, stay as
+   they are; the cut always falls before a model answer, so tool calls and
+   their results stay together.
+2. It asks the mind to summarize the older part: what was done, every finding
+   with exact values, what failed, and what is left.
+3. The conversation becomes: the opening message with the summary, followed by
+   the newest messages.
+
+It only summarizes when the older part is at least a quarter of the
+threshold, so a summary is always worth its cost and the agent never
+summarizes on every step. Sizes are estimated at four characters per token.
+The system prompt is not counted, because a summary cannot make it smaller.
+
+The compact step is a model call recorded with `"purpose": "compact"`:
+
+```json
+{"seq":21,"kind":"model_call","step":9,"mind":"openrouter/...","purpose":"compact",
+ "request_digest":"sha256:...","response":{"text":"I fetched the prices page...", "cost_usd":0.0004}}
+```
+
+On resume, the loop sees that purpose at that step and replays the summary at
+the same point, so the rebuilt conversation is exactly the one the agent had.
+The summary counts toward the budget like any model call.
+
+## Facts
+
+Short notes the agent saves on purpose with two tools:
+
+| Tool | Input | Effect |
+| --- | --- | --- |
+| `memory.save` | `key`, `value` (up to 1,000 characters) | Saves or replaces a fact |
+| `memory.forget` | `key` | Removes a fact |
+
+Facts appear in every prompt under "What you remember" and survive any number
+of summaries. An agent keeps at most 100. They are rebuilt from the log by
+replaying these tool calls in order.
+
+`habitat memory NAME` shows an agent's facts and its latest summary.
+
+## Try it
+
+```powershell
+habitat run prices --compact-at 2000   # a low threshold, to see summaries happen
+habitat memory prices
+habitat log prices                     # compact steps show as "(compact)"
+```
+
+## Not built yet
+
+- Search over past episodes (today only the latest summary is in the prompt;
+  older ones stay in the log).
+- Memory that outlives one goal, for agents that are given new goals.
+- Token counts from the provider instead of an estimate.

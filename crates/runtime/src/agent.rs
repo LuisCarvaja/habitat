@@ -8,6 +8,7 @@
 //!
 //! See `docs/architecture/agent-loop.md`.
 
+use crate::memory::{self, Facts};
 use crate::tools::{self, FINISH, Tool};
 use crate::{Effect, Outcome, RunError, Runner};
 use habitat_minds::{Message, Mind, ModelRequest, ModelResponse, Part, ToolCall, ToolSpec};
@@ -20,6 +21,11 @@ pub struct AgentConfig {
     pub max_steps: u64,
     /// Upper bound on each model answer.
     pub max_tokens: u32,
+    /// Summarize older steps once the conversation is larger than this many
+    /// tokens (estimated).
+    pub compact_at_tokens: u64,
+    /// Messages always kept as they are when summarizing.
+    pub keep_recent: usize,
 }
 
 impl Default for AgentConfig {
@@ -27,6 +33,8 @@ impl Default for AgentConfig {
         Self {
             max_steps: 60,
             max_tokens: 4096,
+            compact_at_tokens: 24_000,
+            keep_recent: 6,
         }
     }
 }
@@ -57,6 +65,19 @@ pub enum AgentEvent<'a> {
         outcome: &'a Outcome,
         /// The answer.
         answer: &'a ModelResponse,
+    },
+    /// Older steps were summarized to keep the conversation small.
+    Compacted {
+        /// Step number of the summary.
+        step: u64,
+        /// Executed, replayed or resumed.
+        outcome: &'a Outcome,
+        /// Estimated tokens before.
+        tokens_before: u64,
+        /// Estimated tokens after.
+        tokens_after: u64,
+        /// The summary's cost, when known.
+        cost_usd: Option<f64>,
     },
     /// A tool ran (or its recorded result was replayed).
     Acted {
@@ -127,14 +148,69 @@ pub fn run(
     on_event: &mut dyn FnMut(AgentEvent<'_>),
 ) -> Result<AgentEnd, RunError> {
     let mut specs: Vec<ToolSpec> = tools.iter().map(|t| t.spec()).collect();
+    specs.extend(memory::tool_specs());
     specs.push(tools::finish_spec());
-    let system = system_prompt(agent, &specs, runner.budget_usd());
+    let base_system = system_prompt(agent, &specs, runner.budget_usd());
+    let mut facts = Facts::default();
     let mut messages = vec![Message::user(KICKOFF)];
     let mut step = 1;
 
     loop {
         if step > config.max_steps {
             return Ok(AgentEnd::StepLimit { step: step - 1 });
+        }
+        let system = format!("{base_system}{}", facts.prompt_section());
+
+        // Compact: a recorded summary is replayed where it was taken; a new
+        // one is taken when the conversation is too large.
+        let mut cut = memory::split_point(&messages, config.keep_recent);
+        let compact = match runner.recorded_purpose(step) {
+            Some(purpose) => purpose == memory::COMPACT,
+            None if runner.recorded_answer(step).is_some() => false,
+            None => {
+                cut.is_some_and(|c| memory::should_compact(&messages, c, config.compact_at_tokens))
+            }
+        };
+        if compact && cut.is_none() && messages.len() > 1 {
+            // Recorded with other settings: still replay it as a summary.
+            cut = Some(1);
+        }
+        if let (true, Some(cut)) = (compact, cut) {
+            let tokens_before = memory::estimate_tokens(&messages);
+            let (outcome, answer) = match runner.recorded_answer(step) {
+                Some(recorded) => {
+                    let answer = recorded?;
+                    let value = serde_json::to_value(&answer).expect("a response serializes");
+                    (Outcome::Replayed(value), answer)
+                }
+                None => {
+                    let request = memory::compact_request(
+                        &messages[..cut],
+                        &facts,
+                        agent.objective,
+                        config.max_tokens,
+                    );
+                    runner.model_step_for(
+                        step,
+                        mind,
+                        "compact memory",
+                        &request,
+                        Some(memory::COMPACT),
+                    )?
+                }
+            };
+            let mut kept = vec![memory::summary_message(KICKOFF, &answer.text)];
+            kept.extend_from_slice(&messages[cut..]);
+            messages = kept;
+            on_event(AgentEvent::Compacted {
+                step,
+                outcome: &outcome,
+                tokens_before,
+                tokens_after: memory::estimate_tokens(&messages),
+                cost_usd: answer.cost_usd,
+            });
+            step += 1;
+            continue;
         }
 
         // Think: replay the recorded answer if there is one, otherwise ask.
@@ -146,7 +222,7 @@ pub fn run(
             }
             None => {
                 let request = ModelRequest {
-                    system: Some(system.clone()),
+                    system: Some(system),
                     messages: messages.clone(),
                     tools: specs.clone(),
                     max_tokens: config.max_tokens,
@@ -181,6 +257,22 @@ pub fn run(
                 runner.step(step, FINISH, Effect::Read, &description, |_| {
                     Ok(json!({"finished": true, "summary": summary}))
                 })?
+            } else if call.name == memory::SAVE || call.name == memory::FORGET {
+                // Memory changes are decided from the input and the facts so
+                // far, so replaying the log rebuilds the same facts.
+                let key = call.input["key"].as_str().unwrap_or("").to_owned();
+                let result = if call.name == memory::SAVE {
+                    let value = call.input["value"].as_str().unwrap_or("");
+                    match facts.save(&key, value) {
+                        Ok(()) => json!({"saved": key, "facts": facts.len()}),
+                        Err(error) => json!({"error": error}),
+                    }
+                } else if facts.forget(&key) {
+                    json!({"forgot": key, "facts": facts.len()})
+                } else {
+                    json!({"error": format!("no fact named `{key}`")})
+                };
+                runner.step(step, &call.name, Effect::Read, &description, |_| Ok(result))?
             } else {
                 let tool = tools.iter().find(|t| t.spec().name == call.name);
                 let effect = tool.map_or(Effect::Read, |t| t.effect());
@@ -244,7 +336,7 @@ fn assistant_message(answer: &ModelResponse) -> Message {
 
 /// A short description of a call, for the log.
 fn describe(call: &ToolCall) -> String {
-    let detail = ["url", "path", "summary"]
+    let detail = ["url", "path", "key", "summary"]
         .iter()
         .find_map(|k| call.input.get(*k).and_then(Value::as_str))
         .unwrap_or("");
@@ -291,6 +383,20 @@ mod tests {
             "test/scripted"
         }
         fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, MindError> {
+            if request.tools.is_empty() {
+                // A memory summary, not a turn of the script.
+                return Ok(ModelResponse {
+                    text: format!(
+                        "SUMMARY of {} messages",
+                        request.messages[0].text().lines().count()
+                    ),
+                    model: "scripted".into(),
+                    usage: Usage::default(),
+                    cost_usd: Some(0.001),
+                    tool_calls: Vec::new(),
+                    stop_reason: None,
+                });
+            }
             let i = self.calls.get();
             self.seen.borrow_mut().push(request.clone());
             if self.fail_at == Some(i) {
@@ -336,7 +442,8 @@ mod tests {
         }
         fn call(&self, _: &StepContext, _: &Value) -> Result<Value, String> {
             self.0.set(self.0.get() + 1);
-            Ok(json!({"count": self.0.get()}))
+            // Some bulk, like a real tool result, so memory fills up.
+            Ok(json!({"count": self.0.get(), "log": "tick ".repeat(60)}))
         }
     }
 
@@ -459,7 +566,9 @@ mod tests {
             &tools,
             &AgentConfig::default(),
             &mut |e| {
-                let (AgentEvent::Thought { outcome, .. } | AgentEvent::Acted { outcome, .. }) = e;
+                let (AgentEvent::Thought { outcome, .. }
+                | AgentEvent::Acted { outcome, .. }
+                | AgentEvent::Compacted { outcome, .. }) = e;
                 if outcome.was_replayed() {
                     replayed += 1;
                 }
@@ -498,6 +607,152 @@ mod tests {
         assert_eq!(
             runner.history().manifest().unwrap().state,
             LifecycleState::Working
+        );
+    }
+
+    fn memory_script() -> Vec<Vec<(&'static str, Value)>> {
+        vec![
+            vec![("count", json!({}))],
+            vec![(
+                memory::SAVE,
+                json!({"key": "first", "value": "counted once"}),
+            )],
+            vec![("count", json!({}))],
+            vec![("count", json!({}))],
+            vec![(FINISH, json!({"summary": "done"}))],
+        ]
+    }
+
+    fn small_memory() -> AgentConfig {
+        AgentConfig {
+            compact_at_tokens: 150,
+            keep_recent: 2,
+            ..AgentConfig::default()
+        }
+    }
+
+    #[test]
+    fn long_conversations_are_summarized_and_facts_survive() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runner = Runner::new(agent(root.path())).unwrap();
+        let mind = Scripted::new(memory_script());
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(Counter(Rc::default()))];
+        let mut compactions = 0;
+        let end = run(
+            &mut runner,
+            &mind,
+            &spec(),
+            &tools,
+            &small_memory(),
+            &mut |e| {
+                if let AgentEvent::Compacted {
+                    tokens_before,
+                    tokens_after,
+                    ..
+                } = e
+                {
+                    assert!(tokens_after < tokens_before);
+                    compactions += 1;
+                }
+            },
+        )
+        .unwrap();
+        assert!(matches!(end, AgentEnd::Finished { .. }));
+        assert!(compactions >= 1, "the conversation was summarized");
+
+        let seen = mind.seen.borrow();
+        let last = seen.last().unwrap();
+        assert!(
+            last.messages[0]
+                .text()
+                .contains("Summary of your work so far")
+        );
+        assert!(
+            last.messages.len() < 2 * seen.len(),
+            "old turns were dropped"
+        );
+        assert!(
+            last.system
+                .as_deref()
+                .unwrap()
+                .contains("**first**: counted once"),
+            "facts stay in the prompt after a summary"
+        );
+
+        let recall = memory::recall(&runner.history().records().unwrap());
+        assert_eq!(recall.facts.len(), 1);
+        assert!(recall.summary.unwrap().1.starts_with("SUMMARY"));
+    }
+
+    #[test]
+    fn a_resumed_agent_rebuilds_the_same_memory() {
+        let root = tempfile::tempdir().unwrap();
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(Counter(Rc::default()))];
+
+        // Reference: an uninterrupted run, with its own counter.
+        let reference = tempfile::tempdir().unwrap();
+        let reference_tools: Vec<Box<dyn Tool>> = vec![Box::new(Counter(Rc::default()))];
+        let full = Scripted::new(memory_script());
+        let mut runner = Runner::new(agent(reference.path())).unwrap();
+        run(
+            &mut runner,
+            &full,
+            &spec(),
+            &reference_tools,
+            &small_memory(),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        // Same script, but the machine dies before the fourth turn.
+        let mut first = Scripted::new(memory_script());
+        first.fail_at = Some(3);
+        let mut runner = Runner::new(agent(root.path())).unwrap();
+        assert!(
+            run(
+                &mut runner,
+                &first,
+                &spec(),
+                &tools,
+                &small_memory(),
+                &mut |_| {}
+            )
+            .is_err()
+        );
+
+        // A summary was taken before the crash, so the resume must replay it.
+        let before = History::open(root.path(), "worker")
+            .unwrap()
+            .records()
+            .unwrap();
+        assert!(memory::recall(&before).summary.is_some());
+
+        let rest = Scripted {
+            answers: memory_script(),
+            calls: Cell::new(3),
+            seen: RefCell::new(Vec::new()),
+            fail_at: None,
+        };
+        let mut runner = Runner::new(History::open(root.path(), "worker").unwrap()).unwrap();
+        run(
+            &mut runner,
+            &rest,
+            &spec(),
+            &tools,
+            &small_memory(),
+            &mut |_| {},
+        )
+        .unwrap();
+
+        // The resumed body sent exactly what the uninterrupted one sent.
+        let resumed = rest.seen.borrow();
+        let expected = full.seen.borrow();
+        assert_eq!(resumed[0], expected[3]);
+        assert_eq!(resumed[1], expected[4]);
+        assert!(
+            resumed[0].messages[0]
+                .text()
+                .contains("Summary of your work so far")
         );
     }
 }

@@ -41,3 +41,4 @@ What gets easier, what gets harder, and when we would revisit this.
 | [0003](0003-resume-semantics.md) | Resume semantics: replay, re-run reads, check external effects | Proposed |
 | [0004](0004-minds.md) | Swappable minds: replay by prompt digest, blocking HTTP, explicit prices | Proposed |
 | [0005](0005-agent-loop.md) | Agent loop: conversation rebuilt from the log, versioned instructions, `finish` retires | Proposed |
+| [0006](0006-memory.md) | Memory: summaries written by the mind as recorded steps, plus facts saved on purpose | Proposed |

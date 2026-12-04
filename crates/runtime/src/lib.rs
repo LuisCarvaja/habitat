@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub mod agent;
+pub mod memory;
 pub mod tools;
 
 /// What kind of action a step performs. It decides how the step is resumed.
@@ -131,6 +132,8 @@ struct Committed {
     result: Value,
     /// Digest of the model request, for model steps.
     digest: Option<String>,
+    /// Purpose of a model step, if it was not to decide the next action.
+    purpose: Option<String>,
 }
 
 /// Runs steps for one agent, recording each in its history.
@@ -202,6 +205,11 @@ impl Runner {
         self.budget_usd
     }
 
+    /// Why a recorded model step was taken, if it was recorded with a purpose.
+    pub fn recorded_purpose(&self, step: u64) -> Option<&str> {
+        self.committed.get(&step).and_then(|c| c.purpose.as_deref())
+    }
+
     /// Budget left, in US dollars.
     pub fn budget_left_usd(&self) -> f64 {
         self.budget_usd - self.spent_usd
@@ -236,6 +244,19 @@ impl Runner {
         description: &str,
         request: &ModelRequest,
     ) -> Result<(Outcome, ModelResponse), RunError> {
+        self.model_step_for(step, mind, description, request, None)
+    }
+
+    /// Like [`Runner::model_step`], recording why the model was called (for
+    /// example `compact`), so a resumed agent knows what the step was.
+    pub fn model_step_for(
+        &mut self,
+        step: u64,
+        mind: &dyn Mind,
+        description: &str,
+        request: &ModelRequest,
+        purpose: Option<&str>,
+    ) -> Result<(Outcome, ModelResponse), RunError> {
         let digest = request_digest(request);
         if let Some(done) = self.committed.get(&step) {
             if done.digest.as_deref() != Some(digest.as_str()) {
@@ -265,9 +286,13 @@ impl Runner {
             mind: mind.spec().to_owned(),
             request_digest: digest.clone(),
             response: result.clone(),
+            purpose: purpose.map(str::to_owned),
         })?;
         self.spent_usd += response.cost_usd.unwrap_or(0.0);
         self.commit(step, mind.spec(), result.clone(), Some(digest));
+        if let Some(done) = self.committed.get_mut(&step) {
+            done.purpose = purpose.map(str::to_owned);
+        }
         let outcome = if resumed {
             Outcome::Resumed(result)
         } else {
@@ -298,6 +323,7 @@ impl Runner {
                 tool: tool.to_owned(),
                 result,
                 digest,
+                purpose: None,
             },
         );
     }
@@ -344,6 +370,7 @@ impl Runner {
                 mind: tool.to_owned(),
                 request_digest: String::new(),
                 response: result.clone(),
+                purpose: None,
             },
             Effect::Read | Effect::External => LogEntry::ToolCall {
                 step,
@@ -382,6 +409,7 @@ fn index(records: &[Record]) -> (HashMap<u64, Committed>, HashSet<u64>) {
                         tool: tool.clone(),
                         result: result.clone(),
                         digest: None,
+                        purpose: None,
                     },
                 );
             }
@@ -390,6 +418,7 @@ fn index(records: &[Record]) -> (HashMap<u64, Committed>, HashSet<u64>) {
                 mind,
                 request_digest,
                 response,
+                purpose,
             } => {
                 pending.remove(step);
                 committed.insert(
@@ -398,6 +427,7 @@ fn index(records: &[Record]) -> (HashMap<u64, Committed>, HashSet<u64>) {
                         tool: mind.clone(),
                         result: response.clone(),
                         digest: Some(request_digest.clone()),
+                        purpose: purpose.clone(),
                     },
                 );
             }

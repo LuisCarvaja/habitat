@@ -57,11 +57,12 @@ adapters for frameworks such as the Claude Agent SDK and LangGraph.
 
 ## Roadmap to v0.1 (developer preview)
 
-- [ ] History format v0: log, layered memory, identity, encrypted and versioned (log and identity done)
+- [ ] History format v0: log, layered memory, identity, encrypted and versioned (log, identity and memory done)
 - [x] Runner that resumes from the last committed step after losing its body
 - [ ] Local body: microVM with a shell and headless Chromium
 - [ ] Remote body: any Linux server over SSH
 - [x] Agent loop: the mind chooses tools (`web.fetch`, `file.read`, `file.write`, `finish`) until the goal is met
+- [x] Memory: working memory summarized as it grows, and facts the agent saves on purpose
 - [ ] `create`, `run`, `move`, `sleep`, `retire` (`create`, `set` and `run` done)
 - [x] Minds: Anthropic, OpenAI, OpenRouter, Fireworks, Ollama and any OpenAI-compatible API with tool use
 - [ ] Egress broker with secret injection and per-domain logging

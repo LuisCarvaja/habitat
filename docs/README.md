@@ -5,6 +5,7 @@
   - [Runner](architecture/runner.md): how steps are recorded, replayed and resumed.
   - [Minds](architecture/minds.md): how agents call models, and how cost and budget are tracked.
   - [Agent loop](architecture/agent-loop.md): how an agent chooses tools until its goal is met.
+  - [Memory](architecture/memory.md): how an agent keeps long runs small and remembers facts.
 - **Decisions** records why things are the way they are.
   - [How we record decisions](decisions/README.md)
   - [0001: Rust for the core, daemon and CLI](decisions/0001-rust.md)
@@ -12,6 +13,7 @@
   - [0003: Resume semantics](decisions/0003-resume-semantics.md)
   - [0004: Swappable minds and model cost](decisions/0004-minds.md)
   - [0005: The agent loop](decisions/0005-agent-loop.md)
+  - [0006: Memory](decisions/0006-memory.md)
 - **Specification**: [history format v0](../spec/history-v0.md), the contract other implementations can follow.
 
 Architecture docs describe the code as it is. When code and docs disagree,

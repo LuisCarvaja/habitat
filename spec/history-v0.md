@@ -104,7 +104,7 @@ Each line has a `kind` field. v0 kinds:
 | --- | --- | --- |
 | `born` | The agent is created | `goal`, `limits` |
 | `step_intent` | Before a step runs | `step`, `description` |
-| `model_call` | After a model responds | `step`, `mind`, `request_digest`, `response` |
+| `model_call` | After a model responds | `step`, `mind`, `request_digest`, `response`, optional `purpose` (`compact` for a memory summary) |
 | `tool_call` | After a tool returns | `step`, `tool`, `idempotency_key`, `result` |
 | `moved` | After a successful move | `from_body`, `to_body` |
 | `state` | When the lifecycle state changes | `state` |
