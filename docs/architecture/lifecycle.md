@@ -30,8 +30,9 @@ stateDiagram-v2
 | `habitat wake NAME` | Wakes it now | `state` |
 | `habitat mutate NAME --from FILE` or `--goal ... --done ...` `[--add-budget USD] [--ttl-days N]` | New goal; memory and files stay | `mutated`, `state` (and `instructions`, `mind` with `--from`) |
 | `habitat retire NAME [--reason ...]` | Retires it before its goal is met | `legacy`, `state` |
-| `habitat move NAME --to FILE` | Moves it out to a bundle | `moved`, `state` |
-| `habitat import FILE` | Moves it in on this machine | `moved`, `state` |
+| `habitat move NAME --to FILE [--recipient KEY\|FILE]... [--no-encrypt]` | Moves it out to an encrypted bundle | `moved`, `state` |
+| `habitat import FILE [--identity FILE]` | Moves it in on this machine | `moved`, `state` |
+| `habitat key` | Prints this machine's public key, creating it the first time | nothing |
 
 `run` respects the state: a sleeping agent is not run before its wake time
 (`run` after that time wakes it), a retired agent shows its summary and
@@ -78,7 +79,8 @@ it left.
 ## Moving
 
 `habitat move NAME --to agent.habitat` writes a **bundle**: a `.tar.gz` with
-`bundle.json` (format, agent id, name, time) and the agent folder. Moving is
+`bundle.json` (format, agent id, name, time) and the agent folder, encrypted
+by default (see below). Moving is
 exclusive: before writing, the source records the move and switches to
 `moving`, so it refuses to run, sleep or change. `habitat import` on the
 other machine unpacks it, records the arrival and restores the state it had
@@ -86,15 +88,59 @@ before leaving (an agent that was sleeping keeps sleeping).
 
 Safety: entries outside the agent folder, links and special files are
 rejected. An agent can come back to a machine it left: the old `moving` copy
-with the same id is replaced. Any other agent with the same name blocks the
-import.
+with the same id is replaced, but only after the bundle unpacked cleanly, so
+a wrong passphrase or a damaged file never loses the copy that stayed.
+Any other agent with the same name blocks the import.
 
-**Bundles are not encrypted yet.** They contain the full history, including
-page contents and model answers. Encryption of bundles is the next step.
+### Encryption
+
+A bundle holds the agent's full history: page contents, model answers, files
+and memory. It leaves the machine, so it is encrypted with
+[age](https://age-encryption.org), a small, specified file format with
+existing tools. Habitat does not invent cryptography.
+
+There are two ways to lock a bundle:
+
+| | Passphrase (default) | Public key (`--recipient`) |
+| --- | --- | --- |
+| Setup | None | Run `habitat key` once on the receiving machine |
+| On move | Asked twice, or `HABITAT_PASSPHRASE` | `--recipient age1pq1...` or `--recipient machine.pub` |
+| On import | Asked, or `HABITAT_PASSPHRASE` | Nothing: this machine's key opens it |
+| Good for | Occasional moves, any machine | Regular moves, scripts, servers |
+| Risk | A weak passphrase can be guessed offline | Losing `identity.txt` loses access |
+
+```bash
+# On the server, once:
+habitat key > server.pub              # send server.pub to whoever moves agents there
+# On the laptop:
+habitat move hn-digest --to hn.habitat --recipient server.pub
+# On the server:
+habitat import hn.habitat
+```
+
+Details:
+
+- Keys are age **post-quantum hybrid** keys (ML-KEM-768 + X25519,
+  `age1pq1...`), the type age recommends for new keys. Public keys are long
+  (about 2 KB), so they are usually passed as a file. Several `--recipient`
+  values make a bundle any of those machines can open.
+- The machine's identity lives in `identity.txt` in the Habitat home
+  (`~/.habitat` or `HABITAT_HOME`), next to `agents/`, readable only by its
+  owner on Linux and macOS. It is never put in bundles. Back it up.
+- Passphrases are stretched with scrypt (about one second per try on the
+  machine that encrypts). Under 12 characters, Habitat warns.
+- `habitat key > file` works in every shell: key files saved as UTF-16 by
+  Windows PowerShell 5 are read correctly.
+- Bundles are standard age files: `age -d -i identity.txt hn.habitat | tar xz`
+  (age 1.3 or later) opens one without Habitat.
+- `--no-encrypt` writes a plain bundle, for example for a test. `import`
+  accepts plain bundles and says so.
+- Not hidden: the file size, and the fact that it is an age file. The agent's
+  name and id are inside the encrypted part.
 
 ## Not built yet
 
-- Encrypted bundles, and moving through S3 or SSH without a file.
+- Moving through S3 or SSH without a file.
 - A daemon that wakes sleeping agents on time, and wake on events.
 - Lifetime enforcement (`ttl_days`): today it is recorded, not enforced.
 - Secrets revoked on retirement (secrets are not built yet).

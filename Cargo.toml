@@ -32,6 +32,8 @@ ureq = { version = "3", features = ["json"] }
 sha2 = "0.10"
 tar = "0.4"
 flate2 = "1"
+age = "0.13"
+rpassword = "7"
 tempfile = "3"
 
 [workspace.lints.rust]

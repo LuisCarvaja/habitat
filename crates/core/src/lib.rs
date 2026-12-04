@@ -153,6 +153,9 @@ pub enum CoreError {
     /// The history on disk is not valid.
     #[error("corrupt history: {0}")]
     Corrupt(String),
+    /// A bundle could not be encrypted or opened.
+    #[error("encryption: {0}")]
+    Crypto(String),
     /// A filesystem operation failed.
     #[error("i/o error: {0}")]
     Io(String),
@@ -167,6 +170,7 @@ impl From<std::io::Error> for CoreError {
 pub mod bundle;
 pub mod definition;
 pub mod history;
+pub mod keys;
 pub mod when;
 
 #[cfg(test)]

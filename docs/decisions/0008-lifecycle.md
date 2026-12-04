@@ -38,5 +38,5 @@ states did not.
 
 - An agent's whole life is readable in its log, including every goal it had
   and every machine it lived on.
-- Bundles hold the full history in plain text until encryption lands.
+- Bundles are encrypted by default since 0009.
 - Without a scheduler, waking on time depends on something calling `run`.

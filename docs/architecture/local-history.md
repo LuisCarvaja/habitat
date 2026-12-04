@@ -144,7 +144,7 @@ The runner that executes and resumes steps is described in [runner.md](runner.md
 | --- | --- |
 | Layered memory (`memory/`) | MVP week 2 |
 | Workspace snapshots by content hash (`workspace/`, `chunks/`) | MVP week 4 |
-| Encryption of the history | MVP week 4 |
+| Encryption of the history at rest (bundles are already encrypted, see lifecycle.md) | MVP week 4 |
 | Lease so only one body acts at a time (`lease.json`) | MVP week 4 |
 | Sync to S3-compatible storage | MVP week 4 |
 | Log segment rollover (`000001.jsonl`, ...) | When logs get large |

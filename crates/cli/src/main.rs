@@ -18,6 +18,7 @@ use clap::{Parser, Subcommand};
 use habitat_core::bundle;
 use habitat_core::definition::AgentDefinition;
 use habitat_core::history::{History, Record};
+use habitat_core::keys::{self, Recipient as KeyRecipient};
 use habitat_core::when;
 use habitat_core::{CoreError, Goal, LifecycleState, Limits, LogEntry};
 use habitat_runtime::Runner;
@@ -197,12 +198,27 @@ enum Command {
         /// Bundle file to write, for example `agent.habitat`.
         #[arg(long, value_name = "FILE")]
         to: PathBuf,
+        /// Encrypt to this public key (`age1pq1...`, from `habitat key` on the
+        /// receiving machine) or to the keys in this file. Repeat for several.
+        /// Without it, the bundle is locked with a passphrase.
+        #[arg(long = "recipient", value_name = "KEY|FILE")]
+        recipients: Vec<String>,
+        /// Write the bundle without encryption. Anyone with the file can read the agent.
+        #[arg(long, conflicts_with = "recipients")]
+        no_encrypt: bool,
     },
     /// Bring an agent in from a bundle file made by `habitat move`.
     Import {
         /// The bundle file.
         file: PathBuf,
+        /// Identity file to open bundles encrypted to a key. Defaults to this
+        /// machine's key (see `habitat key`).
+        #[arg(long, value_name = "FILE")]
+        identity: Option<PathBuf>,
     },
+    /// Print this machine's public key, creating its key the first time.
+    /// Other machines encrypt bundles to it with `habitat move --recipient`.
+    Key,
 }
 
 fn main() -> ExitCode {
@@ -632,18 +648,78 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             let path = history.retire(&legacy)?;
             println!("`{name}` is retired. Its legacy: {}", path.display());
         }
-        Command::Move { name, to } => {
+        Command::Move {
+            name,
+            to,
+            recipients,
+            no_encrypt,
+        } => {
             let mut history = History::open(root, &name)?;
-            let info = bundle::move_out(&mut history, &to, &body_label())?;
+            history.manifest()?;
+            let (seal, how) = if no_encrypt {
+                (
+                    bundle::Seal::Plain,
+                    "not encrypted: anyone with the file can read it",
+                )
+            } else if !recipients.is_empty() {
+                (
+                    bundle::Seal::Recipients(parse_recipients(&recipients)?),
+                    "encrypted to the given public key; the receiving machine opens it with its own key",
+                )
+            } else {
+                (
+                    bundle::Seal::Passphrase(read_passphrase(true)?),
+                    "locked with your passphrase; it is asked for again on import",
+                )
+            };
+            let info = bundle::move_out(&mut history, &to, &body_label(), &seal)?;
             println!(
-                "`{}` moved out to {}. It no longer runs here.\nOn the other machine: habitat import {}",
+                "`{}` moved out to {} ({how}). It no longer runs here.\nOn the other machine: habitat import {}",
                 info.name,
                 to.display(),
                 to.file_name().and_then(|n| n.to_str()).unwrap_or("<file>")
             );
         }
-        Command::Import { file } => {
-            let history = bundle::move_in(root, &file, &body_label())?;
+        Command::Key => {
+            let path = identity_path(root);
+            let (identity, created) = keys::load_or_create(&path)?;
+            if created {
+                eprintln!("Created this machine's key.");
+            }
+            eprintln!(
+                "Secret key: {} (keep it private and back it up: without it, bundles sent to this machine cannot be opened)",
+                path.display()
+            );
+            eprintln!(
+                "Public key below. Save it with `habitat key > this-machine.pub`; senders use `habitat move <agent> --to <file> --recipient this-machine.pub`."
+            );
+            println!("{}", keys::public_key(&identity));
+        }
+        Command::Import { file, identity } => {
+            let unlock = match bundle::sealing(&file)? {
+                bundle::Sealing::Plain => {
+                    eprintln!("note: this bundle is not encrypted.");
+                    bundle::Unlock::default()
+                }
+                bundle::Sealing::Passphrase => bundle::Unlock {
+                    passphrase: Some(read_passphrase(false)?),
+                    ..bundle::Unlock::default()
+                },
+                bundle::Sealing::Recipients => {
+                    let path = identity.unwrap_or_else(|| identity_path(root));
+                    let key = keys::load(&path)?.ok_or_else(|| {
+                        format!(
+                            "this bundle is encrypted to a public key, and there is no key at {}. Pass --identity, or run `habitat key` here and have the sender encrypt to it",
+                            path.display()
+                        )
+                    })?;
+                    bundle::Unlock {
+                        identities: vec![key],
+                        ..bundle::Unlock::default()
+                    }
+                }
+            };
+            let history = bundle::move_in(root, &file, &body_label(), &unlock)?;
             let manifest = history.manifest()?;
             println!(
                 "`{}` ({}) arrived, {:?}. History: {}",
@@ -1027,6 +1103,84 @@ fn refuse_if(
     Ok(())
 }
 
+/// This machine's key: `identity.txt` in the Habitat home, next to `agents`.
+fn identity_path(root: &std::path::Path) -> PathBuf {
+    root.parent().unwrap_or(root).join("identity.txt")
+}
+
+/// Public keys given inline (`age1pq1...`) or as files with one key per line.
+fn parse_recipients(values: &[String]) -> Result<Vec<KeyRecipient>, Box<dyn Error>> {
+    let mut keys = Vec::new();
+    for value in values {
+        if value.trim().starts_with("age1") {
+            keys.push(keys::parse_recipient(value)?);
+            continue;
+        }
+        let bytes = std::fs::read(value)
+            .map_err(|e| format!("`{value}` is neither a public key nor a readable file: {e}"))?;
+        let text = decode_text(&bytes);
+        let before = keys.len();
+        for line in text.lines().map(str::trim) {
+            if !line.is_empty() && !line.starts_with('#') {
+                keys.push(keys::parse_recipient(line)?);
+            }
+        }
+        if keys.len() == before {
+            return Err(format!("no public key in {value}").into());
+        }
+    }
+    Ok(keys)
+}
+
+/// Text from a file written by any shell: UTF-8, with or without a BOM, or
+/// UTF-16 as Windows PowerShell 5 writes `>` redirects.
+fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |le: bool| {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| {
+                if le {
+                    u16::from_le_bytes([c[0], c[1]])
+                } else {
+                    u16::from_be_bytes([c[0], c[1]])
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, ..] => utf16(true),
+        [0xfe, 0xff, ..] => utf16(false),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// The passphrase from `HABITAT_PASSPHRASE`, or asked for without echo.
+fn read_passphrase(confirm: bool) -> Result<bundle::SecretString, Box<dyn Error>> {
+    if let Ok(passphrase) = std::env::var("HABITAT_PASSPHRASE") {
+        if !passphrase.is_empty() {
+            return Ok(passphrase.into());
+        }
+    }
+    let first = rpassword::prompt_password("Passphrase: ").map_err(|e| {
+        format!("cannot ask for a passphrase ({e}); set HABITAT_PASSPHRASE or use --recipient")
+    })?;
+    if first.is_empty() {
+        return Err("the passphrase is empty".into());
+    }
+    if confirm {
+        if first.chars().count() < 12 {
+            eprintln!("warning: a passphrase under 12 characters is easy to guess.");
+        }
+        let second = rpassword::prompt_password("Repeat passphrase: ")?;
+        if first != second {
+            return Err("the passphrases do not match".into());
+        }
+    }
+    Ok(first.into())
+}
+
 /// How this machine is named in move records.
 fn body_label() -> String {
     let host = std::env::var("COMPUTERNAME")
@@ -1247,10 +1401,42 @@ mod tests {
         assert_eq!(manifest.state, LifecycleState::Working);
         assert_eq!(manifest.limits.budget_usd, 3.0);
 
+        // The receiving machine makes its key; the sender encrypts to it.
+        let server = tempfile::tempdir().unwrap();
+        let server_root = server.path().join("agents");
+        assert_eq!(
+            execute(Command::Key, &server_root).unwrap(),
+            ExitCode::SUCCESS
+        );
+        let server_key = keys::load(&server.path().join("identity.txt"))
+            .unwrap()
+            .expect("habitat key creates the key");
+        // Saved the way Windows PowerShell 5 redirects output: UTF-16 with a BOM.
+        let pub_file = root.path().join("server.pub");
+        let mut utf16 = vec![0xff, 0xfe];
+        for unit in format!("{}\r\n", keys::public_key(&server_key)).encode_utf16() {
+            utf16.extend(unit.to_le_bytes());
+        }
+        std::fs::write(&pub_file, utf16).unwrap();
+        assert!(
+            execute(
+                Command::Move {
+                    name: "life".into(),
+                    to: root.path().join("x.habitat"),
+                    recipients: vec!["age1pq1nope".into()],
+                    no_encrypt: false,
+                },
+                root.path()
+            )
+            .is_err(),
+            "a bad key is refused before anything moves"
+        );
         let bundle = root.path().join("life.habitat");
         ok(Command::Move {
             name: "life".into(),
             to: bundle.clone(),
+            recipients: vec![pub_file.display().to_string()],
+            no_encrypt: false,
         });
         assert!(
             execute(
@@ -1264,12 +1450,28 @@ mod tests {
             .is_err(),
             "a moved agent does not live here"
         );
-        let other = tempfile::tempdir().unwrap();
+        let stranger = tempfile::tempdir().unwrap();
+        let err = execute(
+            Command::Import {
+                file: bundle.clone(),
+                identity: None,
+            },
+            &stranger.path().join("agents"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("no key"), "{err}");
         assert_eq!(
-            execute(Command::Import { file: bundle }, other.path()).unwrap(),
+            execute(
+                Command::Import {
+                    file: bundle,
+                    identity: None
+                },
+                &server_root
+            )
+            .unwrap(),
             ExitCode::SUCCESS
         );
-        let arrived = History::open(other.path(), "life")
+        let arrived = History::open(&server_root, "life")
             .unwrap()
             .manifest()
             .unwrap();

@@ -44,3 +44,4 @@ What gets easier, what gets harder, and when we would revisit this.
 | [0006](0006-memory.md) | Memory: summaries written by the mind as recorded steps, plus facts saved on purpose | Proposed |
 | [0007](0007-agent-definition.md) | Agents are defined by their authors: Markdown with frontmatter, neutral runtime prompt, AGENTS.md | Accepted |
 | [0008](0008-lifecycle.md) | Lifecycle: sleep, chapters on new goals, legacy, exclusive moves with bundles | Proposed |
+| [0009](0009-bundle-encryption.md) | Bundles encrypted by default with age: passphrase or post-quantum machine keys | Proposed |
