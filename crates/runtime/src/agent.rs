@@ -127,6 +127,8 @@ pub struct AgentSpec<'a> {
     pub project_context: Option<&'a str>,
     /// Today's date (UTC), so the agent knows what "today" means.
     pub today: Option<&'a str>,
+    /// Where it runs, in one line: the host or a VM, its system, what it reaches.
+    pub body: Option<&'a str>,
 }
 
 /// Builds the system prompt.
@@ -150,6 +152,7 @@ pub fn system_prompt(
          ## Goal\n{objective}\n\n\
          ## Done when\n{done_when}\n\n\
          ## Runtime\n\
+         {body}\
          - Every answer and every tool call is a recorded step. If your machine stops, you \
          continue from your last step.\n\
          - Your workspace is a private folder. File paths are relative to it unless a tool says otherwise.\n\
@@ -158,6 +161,10 @@ pub fn system_prompt(
          - Call `finish` once the goal is met. The run ends and you are retired.\n\n\
          ## Tools\n",
         name = agent.name,
+        body = agent
+            .body
+            .map(|b| format!("- You run in: {b}\n"))
+            .unwrap_or_default(),
         objective = agent.objective,
         done_when = agent.done_when,
         memory = if tools.iter().any(|t| t.name == memory::SAVE) {
@@ -592,6 +599,7 @@ mod tests {
             instructions: Some("Use the count tool."),
             project_context: None,
             today: None,
+            body: None,
         }
     }
 
@@ -884,9 +892,11 @@ mod tests {
         let spec = AgentSpec {
             today: Some("2026-12-04"),
             project_context: Some("Run `cargo test` before finishing."),
+            body: Some("a Linux VM with no network card"),
             ..spec()
         };
         let prompt = system_prompt(&spec, &[tools::finish_spec()], 1.0, 0.25);
+        assert!(prompt.contains("## Runtime\n- You run in: a Linux VM with no network card\n"));
         assert!(prompt.contains("Today is 2026-12-04 (UTC)."));
         assert!(prompt.contains("$1.00, $0.25 left"));
         assert!(prompt.contains("## Agent definition\nUse the count tool."));

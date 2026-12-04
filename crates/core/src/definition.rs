@@ -50,6 +50,8 @@ pub struct AgentDefinition {
     pub allow_domains: Option<Vec<String>>,
     /// Reasoning effort for the mind.
     pub reasoning: Option<String>,
+    /// Where it runs: `host` or `vm` (frontmatter key `body`).
+    pub runs_in: Option<String>,
     /// Summarize older steps past this many tokens.
     pub compact_at: Option<u64>,
     /// The mind's context window in tokens, for providers that do not publish it.
@@ -72,6 +74,7 @@ pub const KEYS: &[&str] = &[
     "tools",
     "allow_domains",
     "reasoning",
+    "body",
     "compact_at",
     "context_window",
     "max_steps",
@@ -128,6 +131,13 @@ impl AgentDefinition {
                 "tools" => def.tools = Some(list()?),
                 "allow_domains" => def.allow_domains = Some(list()?),
                 "reasoning" => def.reasoning = Some(text()?),
+                "body" => {
+                    let kind = text()?;
+                    if !matches!(kind.as_str(), "host" | "vm") {
+                        return Err(bad("expected `host` or `vm`"));
+                    }
+                    def.runs_in = Some(kind);
+                }
                 "compact_at" => {
                     def.compact_at = Some(text()?.parse().map_err(|_| bad("expected tokens"))?)
                 }

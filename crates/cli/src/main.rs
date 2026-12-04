@@ -103,9 +103,11 @@ enum Command {
     Run {
         /// Name of the agent.
         name: String,
-        /// Body to run in, for example `local` or an SSH host.
-        #[arg(long, default_value = "local")]
-        body: String,
+        /// Where it runs: `host` (on this computer, as you, with your grants) or
+        /// `vm` (its own VM: no network card, sees only its workspace). Defaults
+        /// to the definition's `body`, else `host`.
+        #[arg(long, value_parser = ["host", "vm"])]
+        body: Option<String>,
         /// Model to think with, for this run: `anthropic/<model>`, `openai/<model>`,
         /// `openrouter/<vendor>/<model>`, `fireworks/<model>` or `ollama/<model>`.
         /// Defaults to the agent's own mind. With --demo, it writes the summary in step 5.
@@ -554,6 +556,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             crash_after,
             crash_during,
             delay_ms,
+            body,
             ..
         } => {
             if !demo {
@@ -567,6 +570,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                         max_steps,
                         compact_at,
                         reasoning,
+                        body,
                     },
                     allow_domains,
                 );
@@ -821,7 +825,19 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                     println!("         to fix: {fix}");
                 }
             }
-            println!("\nVM bodies are planned; today agents run on the host.");
+            let images = images_dir(root);
+            if images.join("vmlinuz").exists() && images.join("initramfs.cpio.gz").exists() {
+                println!("image  ready      {}", images.display());
+            } else {
+                println!(
+                    "image  missing    {}\n         to fix: build it with images/build.sh {} (on Linux or WSL)",
+                    images.display(),
+                    images.display()
+                );
+            }
+            println!(
+                "\nRun in a VM with `habitat run <agent> --body vm`, or `body: vm` in its definition."
+            );
         }
         Command::Key => {
             let path = identity_path(root);
@@ -887,6 +903,7 @@ struct RunLimits {
     max_steps: Option<u64>,
     compact_at: Option<u64>,
     reasoning: Option<String>,
+    body: Option<String>,
 }
 
 /// Runs the agent loop with a real mind and the built-in tools.
@@ -962,15 +979,59 @@ fn run_agent(
     let egress = (!domains.is_empty() && !domains.iter().any(|d| d == "*"))
         .then(|| EgressPolicy::allow(domains));
     let allowed_tools = definition.tools.clone();
-    // On the host, the agent reaches beyond its workspace only with grants.
-    let access = habitat_runtime::host_tools::HostAccess {
-        agent_id: history.manifest()?.agent_id.0,
-        grants_path: grants_path(root),
+    let kind = limits
+        .body
+        .clone()
+        .or_else(|| definition.runs_in.clone())
+        .unwrap_or_else(|| "host".into());
+    let body_fact = if kind == "vm" {
+        "your own Linux VM (busybox tools) with no network card; `shell` runs inside it, \
+         `web.fetch` runs outside it, limited to your allowed domains. The VM is discarded \
+         after the run; your workspace and history remain."
+            .to_owned()
+    } else {
+        format!(
+            "the owner's computer ({}), as the owner. Beyond your workspace you can only \
+             use what the owner granted on this machine.",
+            std::env::consts::OS
+        )
     };
-    let body: std::sync::Arc<dyn habitat_bodies::Body + Send + Sync> =
-        std::sync::Arc::new(habitat_bodies::HostBody::new(&workspace));
-    let mut available = tools::builtin_with(&workspace, egress.clone(), Some(access.clone()));
-    available.extend(habitat_runtime::host_tools::granted(body, &access, egress));
+    let mut available = Vec::new();
+    // Kept alive for the whole run; a VM is thrown away when it drops.
+    let _vm: Option<std::sync::Arc<habitat_bodies::VmBody>>;
+    if kind == "vm" {
+        let config = habitat_bodies::VmConfig::find(&images_dir(root), history.dir())?;
+        println!(
+            "Starting a VM ({}, {} MiB, no network card)...",
+            config.accel.name(),
+            config.memory_mib
+        );
+        let mut vm = habitat_bodies::VmBody::new(config, &workspace);
+        habitat_bodies::Body::start(&mut vm)?;
+        let vm = std::sync::Arc::new(vm);
+        _vm = Some(vm.clone());
+        available.extend(tools::builtin_with(&workspace, egress.clone(), None));
+        // Isolated: the shell needs no grant.
+        available.push(Box::new(habitat_runtime::host_tools::Shell {
+            body: vm,
+            access: None,
+        }) as Box<dyn tools::Tool>);
+    } else {
+        _vm = None;
+        // On the host, the agent reaches beyond its workspace only with grants.
+        let access = habitat_runtime::host_tools::HostAccess {
+            agent_id: history.manifest()?.agent_id.0,
+            grants_path: grants_path(root),
+        };
+        let body: std::sync::Arc<dyn habitat_bodies::Body + Send + Sync> =
+            std::sync::Arc::new(habitat_bodies::HostBody::new(&workspace));
+        available.extend(tools::builtin_with(
+            &workspace,
+            egress.clone(),
+            Some(access.clone()),
+        ));
+        available.extend(habitat_runtime::host_tools::granted(body, &access, egress));
+    }
     let tools: Vec<_> = available
         .into_iter()
         .filter(|t| {
@@ -998,6 +1059,7 @@ fn run_agent(
         instructions: Some(definition.body.as_str()).filter(|b| !b.is_empty()),
         project_context: project_context.as_deref(),
         today: today.get(..10),
+        body: Some(body_fact.as_str()),
     };
     let defaults = AgentConfig::default();
     let compact_at = match limits.compact_at.or(definition.compact_at) {
@@ -1116,6 +1178,13 @@ fn print_event(event: AgentEvent<'_>) {
             let value = outcome.value();
             let detail = if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
                 format!("error: {}", clip(error, 70))
+            } else if let Some(command) = call.input.get("command").and_then(|c| c.as_str()) {
+                // shell: what ran and how it ended.
+                let code = value
+                    .get("exit_code")
+                    .and_then(|c| c.as_i64())
+                    .map_or("killed".to_owned(), |c| format!("exit {c}"));
+                format!("{code}: {}", clip(command, 60))
             } else {
                 ["url", "path", "key", "until", "summary"]
                     .iter()
@@ -1257,6 +1326,11 @@ fn refuse_if(
         return Err(format!("cannot {command} `{}`: {why}", manifest.name).into());
     }
     Ok(())
+}
+
+/// VM images: `images/x86_64` in the Habitat home.
+fn images_dir(root: &std::path::Path) -> PathBuf {
+    root.parent().unwrap_or(root).join("images").join("x86_64")
 }
 
 /// Grants on this machine: `grants.json` in the Habitat home, next to `agents`.
@@ -1510,6 +1584,7 @@ mod tests {
                 max_steps: Some(10),
                 compact_at: None,
                 reasoning: None,
+                body: None,
             },
             Vec::new(),
         )

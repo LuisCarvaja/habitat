@@ -14,7 +14,7 @@
 
 use crate::tools::{MAX_CONTENT_CHARS, Tool, cut};
 use crate::{Effect, StepContext};
-use habitat_bodies::{Body, Exec};
+use habitat_bodies::Body;
 use habitat_broker::EgressPolicy;
 use habitat_core::grants::{Grants, Permission};
 use habitat_minds::ToolSpec;
@@ -89,7 +89,7 @@ pub fn granted(
     if access.allows(&Permission::Shell) {
         tools.push(Box::new(Shell {
             body,
-            access: access.clone(),
+            access: Some(access.clone()),
         }));
     }
     if access.allows(&Permission::Browser) {
@@ -109,23 +109,29 @@ const SHELL_MAX: Duration = Duration::from_secs(600);
 pub struct Shell {
     /// Where commands run.
     pub body: Arc<dyn Body + Send + Sync>,
-    /// The grants to check.
-    pub access: HostAccess,
+    /// The grants to check; `None` in an isolated body, where no grant is needed.
+    pub access: Option<HostAccess>,
 }
 
 impl Tool for Shell {
     fn spec(&self) -> ToolSpec {
-        let shell = if cfg!(windows) {
-            "Windows `cmd /C`"
+        let isolated = self.body.isolation() != habitat_bodies::Isolation::None;
+        let shell = if isolated {
+            format!(
+                "`{}` in your own Linux VM (busybox tools, no network)",
+                self.body.shell_name()
+            )
         } else {
-            "`sh -c`"
+            format!(
+                "`{}` on the owner's computer, as the owner,",
+                self.body.shell_name()
+            )
         };
         ToolSpec {
             name: "shell".into(),
             description: format!(
-                "Run a command line with {shell} on the owner's computer, as the owner, \
-                 starting in your workspace. Returns the exit code and output. Commands \
-                 can change anything the owner can; prefer reversible ones. Default time \
+                "Run a command line with {shell} starting in your workspace. Returns \
+                 the exit code and output. Prefer reversible commands. Default time \
                  limit {}s, at most {}s.",
                 SHELL_DEFAULT.as_secs(),
                 SHELL_MAX.as_secs()
@@ -146,7 +152,9 @@ impl Tool for Shell {
     }
 
     fn call(&self, ctx: &StepContext, input: &Value) -> Result<Value, String> {
-        self.access.require(&Permission::Shell)?;
+        if let Some(access) = &self.access {
+            access.require(&Permission::Shell)?;
+        }
         let command = input["command"].as_str().ok_or("`command` is required")?;
         if ctx.resumed {
             // The body died between starting this command and recording its
@@ -162,7 +170,7 @@ impl Tool for Shell {
             .min(SHELL_MAX);
         let out = self
             .body
-            .exec(&Exec::shell(command).timeout(timeout))
+            .exec(&self.body.shell(command).timeout(timeout))
             .map_err(|e| e.to_string())?;
         let text = |bytes: &[u8]| cut(&String::from_utf8_lossy(bytes), MAX_CONTENT_CHARS);
         let (stdout, cut_out) = text(&out.stdout);
@@ -300,7 +308,7 @@ mod tests {
         assert!(granted(body.clone(), &access, None).is_empty());
         let shell = Shell {
             body: body.clone(),
-            access: access.clone(),
+            access: Some(access.clone()),
         };
         let err = shell
             .call(&ctx(false), &json!({"command": "echo hi"}))
