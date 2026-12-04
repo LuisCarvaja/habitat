@@ -1,6 +1,6 @@
 [package]
 name = "habitat-bodies"
-description = "Body adapters for Habitat AI: where an agent executes (local microVM, SSH server, cloud)."
+description = "Bodies for Habitat AI: where an agent executes, on the host or in its own microVM."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,10 @@ authors.workspace = true
 
 [dependencies]
 serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

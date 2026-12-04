@@ -219,6 +219,9 @@ enum Command {
     /// Print this machine's public key, creating its key the first time.
     /// Other machines encrypt bundles to it with `habitat move --recipient`.
     Key,
+    /// Show where agents can run on this machine: the host, and which VM
+    /// backends are ready or what each one is missing.
+    Bodies,
 }
 
 fn main() -> ExitCode {
@@ -679,6 +682,28 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 to.display(),
                 to.file_name().and_then(|n| n.to_str()).unwrap_or("<file>")
             );
+        }
+        Command::Bodies => {
+            use habitat_bodies::Body;
+            let host = habitat_bodies::HostBody::new(root);
+            let caps = host.capabilities();
+            println!(
+                "host   ready      {}: runs as you, no isolation ({} cores)",
+                host.label(),
+                caps.cpus
+            );
+            for status in habitat_bodies::detect() {
+                println!(
+                    "vm     {:<10} {}: {}",
+                    if status.ready { "ready" } else { "not ready" },
+                    status.backend.name(),
+                    status.detail
+                );
+                if let Some(fix) = status.fix {
+                    println!("         to fix: {fix}");
+                }
+            }
+            println!("\nVM bodies are planned; today agents run on the host.");
         }
         Command::Key => {
             let path = identity_path(root);

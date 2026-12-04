@@ -817,6 +817,7 @@ name = "habitat-ai"
 version = "0.0.1"
 dependencies = [
  "clap",
+ "habitat-bodies",
  "habitat-broker",
  "habitat-core",
  "habitat-minds",
@@ -831,6 +832,8 @@ name = "habitat-bodies"
 version = "0.0.1"
 dependencies = [
  "serde",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
