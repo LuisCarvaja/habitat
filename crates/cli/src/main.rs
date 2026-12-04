@@ -17,6 +17,7 @@ use habitat_runtime::{Outcome, tools};
 use clap::{Parser, Subcommand};
 use habitat_core::bundle;
 use habitat_core::definition::AgentDefinition;
+use habitat_core::grants::{Grants, Permission};
 use habitat_core::history::{History, Record};
 use habitat_core::keys::{self, Recipient as KeyRecipient};
 use habitat_core::when;
@@ -219,6 +220,42 @@ enum Command {
     /// Print this machine's public key, creating its key the first time.
     /// Other machines encrypt bundles to it with `habitat move --recipient`.
     Key,
+    /// Let an agent reach beyond its workspace on this machine, as you: run a
+    /// shell, drive your browser, read or write a folder. Recorded in its log;
+    /// dropped when it moves away or retires.
+    Grant {
+        /// Name of the agent.
+        name: String,
+        /// Run programs in a shell, as you.
+        #[arg(long)]
+        shell: bool,
+        /// Drive your browser, with your signed-in sessions.
+        #[arg(long)]
+        browser: bool,
+        /// Read files in this folder. Repeat for several.
+        #[arg(long, value_name = "DIR")]
+        read: Vec<PathBuf>,
+        /// Read and write files in this folder. Repeat for several.
+        #[arg(long, value_name = "DIR")]
+        write: Vec<PathBuf>,
+    },
+    /// Take permissions back. Without options, takes them all.
+    Revoke {
+        /// Name of the agent.
+        name: String,
+        /// The shell permission.
+        #[arg(long)]
+        shell: bool,
+        /// The browser permission.
+        #[arg(long)]
+        browser: bool,
+        /// A folder given with --read.
+        #[arg(long, value_name = "DIR")]
+        read: Vec<PathBuf>,
+        /// A folder given with --write.
+        #[arg(long, value_name = "DIR")]
+        write: Vec<PathBuf>,
+    },
     /// Show where agents can run on this machine: the host, and which VM
     /// backends are ready or what each one is missing.
     Bodies,
@@ -437,6 +474,20 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 }
                 None => println!("Def:      (none)"),
             }
+            let grants = Grants::open(&grants_path(root))?;
+            let held: Vec<String> = grants
+                .of(&manifest.agent_id.0)
+                .iter()
+                .map(|g| g.permission.to_string())
+                .collect();
+            println!(
+                "Grants:   {}",
+                if held.is_empty() {
+                    "none (only its workspace)".to_owned()
+                } else {
+                    held.join(", ")
+                }
+            );
             println!("Created:  {}", manifest.created_at);
             let plural = if records.len() == 1 { "" } else { "s" };
             println!("Log:      {} record{plural}", records.len());
@@ -649,6 +700,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 &when::format(when::now()),
             );
             let path = history.retire(&legacy)?;
+            Grants::open(&grants_path(root))?.revoke(&mut history, None, "retired")?;
             println!("`{name}` is retired. Its legacy: {}", path.display());
         }
         Command::Move {
@@ -675,13 +727,79 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                     "locked with your passphrase; it is asked for again on import",
                 )
             };
+            if to.exists() {
+                return Err(format!("{} already exists", to.display()).into());
+            }
+            let dropped = Grants::open(&grants_path(root))?.revoke(
+                &mut history,
+                None,
+                "moved away: permissions stay with the machine",
+            )?;
             let info = bundle::move_out(&mut history, &to, &body_label(), &seal)?;
+            if !dropped.is_empty() {
+                println!(
+                    "Its {} permission(s) on this machine were dropped; grant them again where it lands.",
+                    dropped.len()
+                );
+            }
             println!(
                 "`{}` moved out to {} ({how}). It no longer runs here.\nOn the other machine: habitat import {}",
                 info.name,
                 to.display(),
                 to.file_name().and_then(|n| n.to_str()).unwrap_or("<file>")
             );
+        }
+        Command::Grant {
+            name,
+            shell,
+            browser,
+            read,
+            write,
+        } => {
+            let mut history = History::open(root, &name)?;
+            let manifest = history.manifest()?;
+            refuse_if(
+                &manifest,
+                &[LifecycleState::Retired, LifecycleState::Moving],
+                "grant permissions to",
+            )?;
+            let wanted = permissions(shell, browser, &read, &write)?;
+            if wanted.is_empty() {
+                return Err(
+                    "say what to grant: --shell, --browser, --read DIR or --write DIR".into(),
+                );
+            }
+            let mut grants = Grants::open(&grants_path(root))?;
+            let added = grants.grant(&mut history, &wanted, &host_label())?;
+            if added.is_empty() {
+                println!("`{name}` already had those permissions.");
+            } else {
+                for permission in &added {
+                    println!("granted  {permission}");
+                }
+                eprintln!(
+                    "note: on this machine `{name}` now acts as you for these. Pages and files it reads can try to steer it; grant only what its task needs."
+                );
+            }
+        }
+        Command::Revoke {
+            name,
+            shell,
+            browser,
+            read,
+            write,
+        } => {
+            let mut history = History::open(root, &name)?;
+            let wanted = permissions(shell, browser, &read, &write)?;
+            let mut grants = Grants::open(&grants_path(root))?;
+            let which = (!wanted.is_empty()).then_some(wanted.as_slice());
+            let removed = grants.revoke(&mut history, which, "revoked by its owner")?;
+            if removed.is_empty() {
+                println!("`{name}` had none of those permissions.");
+            }
+            for permission in &removed {
+                println!("revoked  {permission}");
+            }
         }
         Command::Bodies => {
             use habitat_bodies::Body;
@@ -1107,6 +1225,10 @@ fn summarize(record: &Record) -> String {
             goal, first_step, ..
         } => format!("mutated    from step {first_step}: {}", goal.objective),
         LogEntry::Legacy { text } => format!("legacy     {} chars", text.chars().count()),
+        LogEntry::Granted { permission, body } => format!("granted    {permission} on {body}"),
+        LogEntry::Revoked { permission, reason } => {
+            format!("revoked    {permission}: {reason}")
+        }
     };
     format!("{:>5}  {}  {detail}", record.seq, record.at)
 }
@@ -1126,6 +1248,40 @@ fn refuse_if(
         return Err(format!("cannot {command} `{}`: {why}", manifest.name).into());
     }
     Ok(())
+}
+
+/// Grants on this machine: `grants.json` in the Habitat home, next to `agents`.
+fn grants_path(root: &std::path::Path) -> PathBuf {
+    root.parent().unwrap_or(root).join("grants.json")
+}
+
+/// How this machine is named in grant records.
+fn host_label() -> String {
+    use habitat_bodies::Body;
+    habitat_bodies::HostBody::new(".").label()
+}
+
+/// Permissions from `grant` and `revoke` options.
+fn permissions(
+    shell: bool,
+    browser: bool,
+    read: &[PathBuf],
+    write: &[PathBuf],
+) -> Result<Vec<Permission>, Box<dyn Error>> {
+    let mut list = Vec::new();
+    if shell {
+        list.push(Permission::Shell);
+    }
+    if browser {
+        list.push(Permission::Browser);
+    }
+    for dir in read {
+        list.push(Permission::folder(dir, false)?);
+    }
+    for dir in write {
+        list.push(Permission::folder(dir, true)?);
+    }
+    Ok(list)
 }
 
 /// This machine's key: `identity.txt` in the Habitat home, next to `agents`.
@@ -1356,6 +1512,91 @@ mod tests {
             mind: Some("nonsense".into()),
         };
         assert!(execute(bad, root.path()).is_err());
+    }
+
+    #[test]
+    fn grants_are_given_shown_and_dropped_on_move() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agents");
+        let docs = home.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let run = |command: Command| execute(command, &root);
+        assert_eq!(
+            run(Command::Create {
+                name: Some("pa".into()),
+                from: None,
+                goal: Some("g".into()),
+                done: Some("d".into()),
+                budget: Some(1.0),
+                ttl_days: None,
+                mind: None,
+            })
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
+        let grant = |shell, read: Vec<PathBuf>| Command::Grant {
+            name: "pa".into(),
+            shell,
+            browser: false,
+            read,
+            write: Vec::new(),
+        };
+        assert!(run(grant(false, Vec::new())).is_err(), "nothing to grant");
+        assert!(run(grant(false, vec![home.path().join("missing")])).is_err());
+        assert_eq!(
+            run(grant(true, vec![docs.clone()])).unwrap(),
+            ExitCode::SUCCESS
+        );
+        let id = History::open(&root, "pa")
+            .unwrap()
+            .manifest()
+            .unwrap()
+            .agent_id
+            .0;
+        let grants = Grants::open(&home.path().join("grants.json")).unwrap();
+        assert!(grants.allows(&id, &Permission::Shell));
+        assert!(grants.allows_path(&id, &docs.join("a.txt"), false));
+
+        assert_eq!(
+            run(Command::Revoke {
+                name: "pa".into(),
+                shell: true,
+                browser: false,
+                read: Vec::new(),
+                write: Vec::new(),
+            })
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
+        let grants = Grants::open(&home.path().join("grants.json")).unwrap();
+        assert!(!grants.allows(&id, &Permission::Shell));
+        assert!(grants.allows_path(&id, &docs.join("a.txt"), false));
+
+        assert_eq!(
+            run(Command::Move {
+                name: "pa".into(),
+                to: home.path().join("pa.habitat"),
+                recipients: Vec::new(),
+                no_encrypt: true,
+            })
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
+        let grants = Grants::open(&home.path().join("grants.json")).unwrap();
+        assert!(
+            grants.of(&id).is_empty(),
+            "permissions stay with the machine"
+        );
+        let records = History::open(&root, "pa").unwrap().records().unwrap();
+        let granted = records
+            .iter()
+            .filter(|r| matches!(r.entry, LogEntry::Granted { .. }))
+            .count();
+        let revoked = records
+            .iter()
+            .filter(|r| matches!(r.entry, LogEntry::Revoked { .. }))
+            .count();
+        assert_eq!((granted, revoked), (2, 2));
     }
 
     #[test]

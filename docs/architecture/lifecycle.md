@@ -33,6 +33,7 @@ stateDiagram-v2
 | `habitat move NAME --to FILE [--recipient KEY\|FILE]... [--no-encrypt]` | Moves it out to an encrypted bundle | `moved`, `state` |
 | `habitat import FILE [--identity FILE]` | Moves it in on this machine | `moved`, `state` |
 | `habitat key` | Prints this machine's public key, creating it the first time | nothing |
+| `habitat grant NAME --shell --browser --read DIR --write DIR` / `habitat revoke NAME` | Permissions on this machine beyond the workspace ([bodies.md](bodies.md)) | `granted`, `revoked` |
 
 `run` respects the state: a sleeping agent is not run before its wake time
 (`run` after that time wakes it), a retired agent shows its summary and

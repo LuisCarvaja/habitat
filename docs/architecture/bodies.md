@@ -29,6 +29,39 @@ output stream keeps its first 256 KiB; the rest is drained and dropped, so a
 chatty program can neither fill memory nor block. Working directories cannot
 leave the workspace.
 
+## Grants
+
+On the host, the agent acts as its owner, so everything beyond its workspace
+is a grant:
+
+```bash
+habitat grant pa --shell --browser --read ~/Documents/taxes --write ~/Documents/drafts
+habitat revoke pa --browser      # without options: all of them
+habitat status pa                # Grants: browser, read:..., shell, write:...
+```
+
+| Permission | Allows |
+| --- | --- |
+| `shell` | Running programs in a shell, as the owner |
+| `browser` | Driving the owner's browser, with their signed-in sessions |
+| `read:DIR` | Reading files under `DIR` |
+| `write:DIR` | Reading and changing files under `DIR` |
+
+- Grants belong to the **machine**, not the agent: they live in
+  `grants.json` in the Habitat home (next to `agents/` and `identity.txt`),
+  keyed by agent id, and are never put in bundles.
+- `move` and `retire` drop them. An agent that lands on another machine
+  starts with only its workspace until that machine's owner grants more.
+- Every change is a `granted` or `revoked` entry in the agent's log, so its
+  history shows what it was allowed to do, where and when.
+- Folder paths are stored absolute, with `..` resolved and links followed, so
+  `docs/../secrets` does not pass as `docs`. `write` includes `read`.
+- Granting warns that pages and files the agent reads can try to steer it:
+  grant only what the task needs.
+- Tools check grants before acting (next step). Irreversible actions, such as
+  sending an email or deleting files, will also ask for confirmation unless
+  the owner allows them explicitly.
+
 ## VM backends
 
 VMs are started by a backend behind the same interface, so the engine can
@@ -56,7 +89,7 @@ broker outside the VM, and the VM thrown away after use.
 | --- | --- |
 | `Body` interface, host body with `exec` | Done |
 | Backend detection, `habitat bodies` | Done |
-| Grants for the host body, recorded in the log | Next |
-| `shell` and `browser` tools on `Body` | Planned |
+| Grants for the host body, recorded in the log | Done |
+| `shell` and `browser` tools on `Body`, checking grants | Next |
 | VM body: QEMU + WHPX, libkrun | Planned |
 | Killing a program's whole process tree on timeout | Planned (today only the program itself) |

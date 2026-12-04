@@ -114,6 +114,8 @@ Each line has a `kind` field. v0 kinds:
 | `sleep` | When the agent goes to sleep | `until`, optional `reason` |
 | `mutated` | When the agent is given a new goal | `goal`, `limits`, `first_step` |
 | `legacy` | When the agent retires | `text` |
+| `granted` | The owner gives a permission on a machine | `permission`, `body` |
+| `revoked` | A permission is taken away (by the owner, on move, on retirement) | `permission`, `reason` |
 
 Every entry also carries `seq` (a strictly increasing integer) and `at` (an
 RFC 3339 timestamp). Example:

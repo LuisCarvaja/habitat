@@ -127,6 +127,10 @@ pub enum LogEntry {
     /// What the agent leaves behind when it retires: a readable account of
     /// its goal, its outcome, its cost and what it remembered.
     Legacy { text: String },
+    /// The owner gave the agent a permission on a machine (see `grants`).
+    Granted { permission: String, body: String },
+    /// A permission was taken away.
+    Revoked { permission: String, reason: String },
 }
 
 /// Errors from core types.
@@ -169,6 +173,7 @@ impl From<std::io::Error> for CoreError {
 
 pub mod bundle;
 pub mod definition;
+pub mod grants;
 pub mod history;
 pub mod keys;
 pub mod when;
