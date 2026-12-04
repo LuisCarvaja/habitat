@@ -90,6 +90,40 @@ Not yet:
   the owner answers before the step runs.
 - Killing a command's whole process tree on timeout.
 
+## The VM body
+
+`habitat run NAME --body vm` (or `body: vm` in the definition) runs the agent
+in its own VM, started with QEMU:
+
+- **Image:** a Linux kernel and an initramfs with busybox and
+  `habitat-guest` ([`crates/guest`](../../crates/guest)), in
+  `images/x86_64` in the Habitat home. Built with
+  [`images/build.sh`](../../images/build.sh) on Linux or WSL; published
+  images will follow.
+- **No network card** (`-nic none`). `web.fetch` still runs on the host,
+  where the domain list applies; the broker will be the only way out.
+- **Only the workspace:** before each command the host workspace is copied
+  into the VM, after it the VM's workspace is copied back, deletions
+  included. File tools on the host and commands in the VM see the same files.
+- **Protocol:** `habitat-guest` reads one JSON request per line on the second
+  serial port and answers with one line (`ping`, `exec`, `put`, `get`,
+  `shutdown`); bytes travel as base64 and the workspace as tar
+  ([`protocol.rs`](../../crates/bodies/src/protocol.rs)). The first serial
+  port is the kernel console, written to `vm-console.log` in the agent's
+  folder, next to `vm-qemu.log`.
+- **Accelerator:** WHPX on Windows, KVM on Linux, HVF on macOS; on Linux
+  without KVM, software emulation (slow, but it works).
+- **`shell` needs no grant** in a VM: it is isolated. It runs `sh -c` with
+  busybox tools.
+- The VM is thrown away when the run ends; only the history and the
+  workspace remain.
+
+Measured: booting, running a command and copying the workspace both ways
+takes about 4 seconds even in software emulation.
+
+The default body stays `host` until images download automatically; then it
+becomes `vm`.
+
 ## VM backends
 
 VMs are started by a backend behind the same interface, so the engine can
@@ -119,6 +153,10 @@ broker outside the VM, and the VM thrown away after use.
 | Backend detection, `habitat bodies` | Done |
 | Grants for the host body, recorded in the log | Done |
 | `shell` and `browser.open` on `Body`, checking grants on every call | Done |
-| Driving the browser; approvals for irreversible actions | Next, needs a decision |
+| Driving the owner's browser | Paused: agents use APIs through the broker instead |
+| VM body with QEMU (WHPX, KVM, HVF, TCG), guest agent, image script | Done |
+| Published images, downloaded on first use | Next |
+| Chromium in the image, browser tools in the VM | Planned |
+| libkrun backend | Planned |
 | VM body: QEMU + WHPX, libkrun | Planned |
 | Killing a program's whole process tree on timeout | Planned (today only the program itself) |
