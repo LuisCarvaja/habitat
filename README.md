@@ -29,6 +29,8 @@ Because the history lives apart from the body, an agent can:
 
 ## What it looks like
 
+New here? Start with the [guide](docs/guide.md): every command, with examples.
+
 You write the agent in Markdown: the settings Habitat enforces in the
 frontmatter, your prompt in the body. Habitat runs it.
 

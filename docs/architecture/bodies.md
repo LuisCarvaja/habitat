@@ -97,9 +97,13 @@ in its own VM, started with QEMU:
 
 - **Image:** a Linux kernel and an initramfs with busybox and
   `habitat-guest` ([`crates/guest`](../../crates/guest)), in
-  `images/x86_64` in the Habitat home. Built with
-  [`images/build.sh`](../../images/build.sh) on Linux or WSL; published
-  images will follow.
+  `images/x86_64` in the Habitat home. The `VM image` workflow builds it with
+  [`images/build.sh`](../../images/build.sh), boots it once as a test and
+  publishes it as release assets under an `image-v*` tag. Habitat downloads
+  that release on the first VM run and checks every file against
+  `SHA256SUMS`; nothing is used unless all files match. A `VERSION` file
+  records the release; an image without one was built by hand and is never
+  replaced.
 - **No network card** (`-nic none`). `web.fetch` still runs on the host,
   where the domain list applies; the broker will be the only way out.
 - **Only the workspace:** before each command the host workspace is copied
@@ -121,8 +125,8 @@ in its own VM, started with QEMU:
 Measured: booting, running a command and copying the workspace both ways
 takes about 4 seconds even in software emulation.
 
-The default body stays `host` until images download automatically; then it
-becomes `vm`.
+`vm` is the default body. Without QEMU, `run` says how to install it, or to
+pass `--body host` to run on the computer instead.
 
 ## VM backends
 
@@ -155,7 +159,7 @@ broker outside the VM, and the VM thrown away after use.
 | `shell` and `browser.open` on `Body`, checking grants on every call | Done |
 | Driving the owner's browser | Paused: agents use APIs through the broker instead |
 | VM body with QEMU (WHPX, KVM, HVF, TCG), guest agent, image script | Done |
-| Published images, downloaded on first use | Next |
+| Published images, downloaded on first use and checked | Done (publish `image-v0.1.0` once) |
 | Chromium in the image, browser tools in the VM | Planned |
 | libkrun backend | Planned |
 | VM body: QEMU + WHPX, libkrun | Planned |
