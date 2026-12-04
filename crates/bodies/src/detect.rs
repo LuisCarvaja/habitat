@@ -147,17 +147,19 @@ fn qemu_unix(probe: &Probe, accel: &str, accel_ok: bool) -> BackendStatus {
     let found = probe.find(&names, &[]);
     BackendStatus {
         backend: Backend::Qemu,
-        ready: false,
+        // Without its accelerator QEMU still runs, in software: slowly.
+        ready: found.is_some(),
         detail: match &found {
+            Some(p) if accel_ok => format!("{} with {accel}", p.display()),
             Some(p) => format!(
-                "{} with {accel}; Habitat support is not built yet",
+                "{} in software emulation ({accel} unavailable: slow)",
                 p.display()
             ),
             None => format!("QEMU not found (uses {accel})"),
         },
         fix: match (found, accel_ok) {
             (None, _) => Some("install QEMU from your package manager".into()),
-            (Some(_), false) => Some(format!("{accel} is not usable on this machine")),
+            (Some(_), false) => Some(format!("make {accel} usable for full speed")),
             _ => None,
         },
     }
@@ -179,9 +181,9 @@ fn qemu_windows(probe: &Probe) -> BackendStatus {
     };
     BackendStatus {
         backend: Backend::Qemu,
-        ready: false,
+        ready: whp && found.is_some(),
         detail: format!(
-            "Windows Hypervisor Platform {}; QEMU {}; Habitat support is not built yet",
+            "Windows Hypervisor Platform {}; QEMU {}",
             if whp { "on" } else { "off" },
             found.map_or("not found".into(), |p| p.display().to_string())
         ),
@@ -241,6 +243,12 @@ mod tests {
     fn detection_runs_on_this_machine() {
         let found = detect();
         assert!(!found.is_empty());
-        assert!(found.iter().all(|s| !s.ready), "no VM backend is built yet");
+        assert!(
+            found
+                .iter()
+                .filter(|s| s.backend != Backend::Qemu)
+                .all(|s| !s.ready),
+            "only the QEMU backend is built"
+        );
     }
 }

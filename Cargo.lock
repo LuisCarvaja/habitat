@@ -831,7 +831,10 @@ dependencies = [
 name = "habitat-bodies"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "serde",
+ "serde_json",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -857,6 +860,13 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "ulid",
+]
+
+[[package]]
+name = "habitat-guest"
+version = "0.0.1"
+dependencies = [
+ "habitat-bodies",
 ]
 
 [[package]]

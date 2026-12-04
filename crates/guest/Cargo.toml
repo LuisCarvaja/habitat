@@ -1,0 +1,15 @@
+[package]
+name = "habitat-guest"
+description = "The agent inside a Habitat VM: runs commands and mirrors the workspace for the host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+habitat-bodies.workspace = true
+
+[lints]
+workspace = true

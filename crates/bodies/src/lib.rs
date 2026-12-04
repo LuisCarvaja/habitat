@@ -20,9 +20,12 @@
 
 mod detect;
 mod host;
+pub mod protocol;
+mod vm;
 
 pub use detect::{Backend, BackendStatus, detect};
 pub use host::HostBody;
+pub use vm::{Accel, VmBody, VmConfig};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -96,14 +99,20 @@ impl Exec {
         }
     }
 
-    /// Runs a command line in the body's shell: `sh -c` on Linux and macOS,
-    /// `cmd /C` on Windows.
+    /// Runs a command line in this computer's shell: `sh -c` on Linux and
+    /// macOS, `cmd /C` on Windows. For a body, use [`Body::shell`], which
+    /// knows the shell inside it.
     pub fn shell(line: &str) -> Self {
         if cfg!(windows) {
             Self::new("cmd", &["/C", line])
         } else {
-            Self::new("sh", &["-c", line])
+            Self::sh(line)
         }
+    }
+
+    /// Runs a command line with `sh -c`, as inside a Linux VM.
+    pub fn sh(line: &str) -> Self {
+        Self::new("sh", &["-c", line])
     }
 
     /// Sets the time limit.
@@ -158,6 +167,9 @@ pub enum BodyError {
     /// No VMM can run here.
     #[error("no VM backend available: {0}")]
     Unavailable(String),
+    /// The program inside the VM could not be run.
+    #[error("inside the VM: {0}")]
+    Guest(String),
     /// A filesystem operation failed.
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
@@ -179,6 +191,14 @@ pub trait Body {
     fn start(&mut self) -> Result<(), BodyError>;
     /// Runs a program inside the body, in the workspace.
     fn exec(&self, exec: &Exec) -> Result<ExecOutput, BodyError>;
+    /// A command line in the shell inside this body.
+    fn shell(&self, line: &str) -> Exec {
+        Exec::shell(line)
+    }
+    /// The shell's name, for tool descriptions.
+    fn shell_name(&self) -> &'static str {
+        if cfg!(windows) { "cmd /C" } else { "sh -c" }
+    }
     /// Releases the body. The workspace stays; a VM is thrown away.
     fn stop(&mut self) -> Result<(), BodyError>;
 }

@@ -1,0 +1,136 @@
+//! `habitat-guest`: the small program that runs inside a Habitat VM.
+//!
+//! It is started by the VM's `/init`, talks to the host over a serial port
+//! (`/dev/ttyS1` by default) with the protocol in
+//! `habitat_bodies::protocol`, runs commands in `/workspace` and mirrors that
+//! folder to and from the host. It never reaches the network: the VM has no
+//! network card unless the host gives it one.
+//!
+//! Usage: `habitat-guest [PORT|-] [WORKSPACE]`. `-` uses standard input and
+//! output, for tests.
+
+use habitat_bodies::protocol::{self, Op, READY, Request, Response};
+use habitat_bodies::{Body, Exec, HostBody};
+use std::fs::OpenOptions;
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let port = args.next().unwrap_or_else(|| "/dev/ttyS1".into());
+    let workspace = PathBuf::from(args.next().unwrap_or_else(|| "/workspace".into()));
+    let result = if port == "-" {
+        serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+            &workspace,
+        )
+    } else {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&port)
+            .and_then(|file| {
+                let reader = file.try_clone()?;
+                serve(reader, file, &workspace)
+            })
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("habitat-guest: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Answers requests until `shutdown` or the end of the stream.
+fn serve(input: impl Read, mut output: impl Write, workspace: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(workspace)?;
+    let mut body = HostBody::new(workspace);
+    body.start().map_err(std::io::Error::other)?;
+    output.write_all(format!("\n{READY}\n").as_bytes())?;
+    output.flush()?;
+    let mut input = BufReader::new(input);
+    while let Some(request) = protocol::receive::<Request>(&mut input)? {
+        let stop = request.op == Op::Shutdown;
+        let response = handle(&body, workspace, request);
+        protocol::send(&mut output, &response)?;
+        if stop {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn handle(body: &HostBody, workspace: &Path, request: Request) -> Response {
+    let id = request.id;
+    let fail = |error: String| Response {
+        id,
+        ok: false,
+        error: Some(error),
+        ..Response::default()
+    };
+    match request.op {
+        Op::Ping | Op::Shutdown => Response {
+            id,
+            ok: true,
+            ..Response::default()
+        },
+        Op::Exec {
+            program,
+            args,
+            dir,
+            env,
+            stdin,
+            timeout_ms,
+        } => {
+            let stdin = match stdin.map(|s| protocol::decode(&s)).transpose() {
+                Ok(stdin) => stdin,
+                Err(e) => return fail(e),
+            };
+            let exec = Exec {
+                program,
+                args,
+                dir: dir.map(PathBuf::from),
+                env,
+                stdin,
+                timeout: Duration::from_millis(timeout_ms),
+            };
+            match body.exec(&exec) {
+                Ok(out) => Response {
+                    id,
+                    ok: true,
+                    code: out.code,
+                    stdout: Some(protocol::encode(&out.stdout)),
+                    stderr: Some(protocol::encode(&out.stderr)),
+                    timed_out: out.timed_out,
+                    truncated: out.truncated,
+                    ..Response::default()
+                },
+                Err(e) => fail(e.to_string()),
+            }
+        }
+        Op::Put { tar } => match protocol::decode(&tar)
+            .and_then(|bytes| protocol::mirror(&bytes, workspace).map_err(|e| e.to_string()))
+        {
+            Ok(()) => Response {
+                id,
+                ok: true,
+                ..Response::default()
+            },
+            Err(e) => fail(e),
+        },
+        Op::Get => match protocol::pack(workspace) {
+            Ok(bytes) => Response {
+                id,
+                ok: true,
+                tar: Some(protocol::encode(&bytes)),
+                ..Response::default()
+            },
+            Err(e) => fail(e.to_string()),
+        },
+    }
+}
