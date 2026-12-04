@@ -20,6 +20,7 @@
 
 mod detect;
 mod host;
+pub mod image;
 pub mod protocol;
 mod vm;
 

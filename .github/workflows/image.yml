@@ -1,0 +1,49 @@
+name: VM image
+
+# Builds the Linux image VM bodies boot and publishes it as release assets.
+# Push a tag such as `image-v0.1.0` to publish; `IMAGE_VERSION` in
+# crates/bodies/src/image.rs says which one Habitat downloads.
+
+on:
+  push:
+    tags: ["image-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static musl-tools
+          rustup target add x86_64-unknown-linux-musl
+      - name: Build the image
+        run: images/build.sh out
+      - name: Checksums
+        run: cd out && sha256sum vmlinuz initramfs.cpio.gz > SHA256SUMS && cat SHA256SUMS
+      - name: Boot test
+        run: |
+          sudo apt-get install -y qemu-system-x86
+          HABITAT_TEST_VM_IMAGES="$PWD/out" cargo test -p habitat-bodies -- --ignored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vm-image
+          path: out/*
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/image-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/vmlinuz
+            out/initramfs.cpio.gz
+            out/SHA256SUMS
+          body: |
+            Linux image for Habitat VM bodies: Ubuntu's generic kernel, busybox and habitat-guest.
+            Habitat downloads it on the first `habitat run --body vm` and checks it against SHA256SUMS.
+            The kernel is Ubuntu's linux-image (GPL-2.0); its source is available from Ubuntu.
