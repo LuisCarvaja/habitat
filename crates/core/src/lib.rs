@@ -148,6 +148,7 @@ impl From<std::io::Error> for CoreError {
     }
 }
 
+pub mod definition;
 pub mod history;
 
 #[cfg(test)]

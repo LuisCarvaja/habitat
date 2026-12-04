@@ -8,39 +8,34 @@ Decision: [0005: The agent loop](../decisions/0005-agent-loop.md).
 
 ## Defining an agent
 
+Agents are defined by their authors in a Markdown file with an optional
+frontmatter; see [agent-definition.md](agent-definition.md).
+
 ```powershell
-habitat create prices `
-  --goal "Track this week's prices of our 5 suppliers" `
-  --done "report.md lists every supplier with this week's price" `
-  --mind openrouter/<vendor>/<model> `
-  --instructions instructions.md `
-  --budget 2
-habitat run prices
+habitat create --from examples/hn-digest.md
+habitat run hn-digest
 ```
-
-| Part | Where it lives | Changed with |
-| --- | --- | --- |
-| Goal and done condition | Manifest and the `born` record | Fixed at creation |
-| Instructions | Full text in an `instructions` record; digest in the manifest | `habitat set NAME --instructions FILE` |
-| Default mind | `mind` record and the manifest | `habitat set NAME --mind SPEC`, or `run --mind` for one run |
-| Budget | Manifest | Fixed at creation (for now) |
-
-Every change of instructions or mind is a new record, so the history says
-what the agent was told, and by which model it thought, at every point.
 
 ## The prompt
 
-The system prompt is built from the agent's definition:
-
-1. Who it is (its name) and that it is a long-lived agent whose steps are recorded.
-2. Its goal and its done condition.
-3. Its budget, and the rule to call `finish` only when the done condition is met.
-4. Its tools.
-5. Its instructions, under "Instructions from your owner".
-6. Its facts, under "What you remember" (see [memory.md](memory.md)).
+Habitat's part of the system prompt is a short, neutral contract about the
+runtime (goal and check, tools, budget, recorded steps, memory, `finish`).
+The author's definition follows verbatim, then any `AGENTS.md` in the
+workspace, then the agent's saved facts. Details in
+[agent-definition.md](agent-definition.md#the-system-prompt).
 
 The conversation starts with one user message ("Start working on your goal
 now.") and grows with each answer and each tool result.
+
+## Reasoning
+
+`run --reasoning <effort>` (`none`, `minimal`, `low`, `medium`, `high`,
+`xhigh`, `max`), or `reasoning:` in the definition, asks the mind to reason
+before each answer. It is sent as `reasoning.effort` to OpenRouter and as
+`reasoning_effort` to other OpenAI-style providers; Anthropic ignores it for
+now. When a provider returns the model's reasoning, it is recorded with the
+answer and sent back on later turns, as reasoning models expect after a tool
+call.
 
 ## The loop
 
@@ -74,7 +69,7 @@ flowchart TD
 
 | Tool | Effect | What it does |
 | --- | --- | --- |
-| `web.fetch` | Read | GET a page and return its text, HTML tags removed, cut at 12,000 characters |
+| `web.fetch` | Read | GET a page and return its text, with links kept as `text (url)`, cut at 20,000 characters |
 | `file.read` | Read | Read a file from the agent's workspace |
 | `file.write` | External | Write a file in the agent's workspace |
 | `memory.save` | Read | Remember a fact (see [memory.md](memory.md)) |
@@ -84,8 +79,10 @@ flowchart TD
 The workspace is `<agent folder>/workspace`. File paths must be relative and
 cannot use `..`.
 
-`web.fetch` can reach any domain unless `run` is given `--allow-domain`
-(repeatable), which limits it to those domains and their subdomains. The
+`web.fetch` can reach any domain unless the definition sets `allow_domains`
+or `run` is given `--allow-domain` (repeatable), which limits it to those
+domains and their subdomains. The definition's `tools` limits which tools the
+agent is offered; `finish` is always available. The
 egress broker will enforce this for every body; today the tools run in the
 CLI process on your machine.
 

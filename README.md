@@ -27,20 +27,36 @@ Because the history lives apart from the body, an agent can:
 - **Sleep** for days without holding any compute, then wake on a schedule or event.
 - **Retire** when its goal is met, leaving a readable legacy and revoking its secrets.
 
-## What it will look like
+## What it looks like
+
+You write the agent in Markdown: the settings Habitat enforces in the
+frontmatter, your prompt in the body. Habitat runs it.
+
+```markdown
+---
+name: hn-digest
+mind: openrouter/deepseek/deepseek-v4.1-flash-1017
+goal: Summarize today's top 5 stories on https://news.ycombinator.com
+done_when: report.md has a real summary and the main discussion points of each story
+budget_usd: 1
+tools: [web.fetch, file.write, file.read]
+---
+# Role
+You are a tech news analyst writing for busy engineers. ...
+```
 
 ```bash
-npm i -g habitat-ai
+habitat create --from hn-digest.md
+habitat run hn-digest                      # crash it, run again: it resumes
+habitat memory hn-digest
+```
 
-habitat create watcher \
-  --goal "Track prices of 40 suppliers and keep a weekly report" \
-  --done "report delivered 8 weeks in a row" \
-  --budget 30 --ttl-days 90
+Coming next:
 
-habitat run watcher --body local --mind ollama/qwen
-habitat move watcher --to my-server        # resumes there, memory intact
-habitat sleep watcher --until "monday 08:00"
-habitat retire watcher
+```bash
+habitat move hn-digest --to my-server      # resumes there, memory intact
+habitat sleep hn-digest --until "monday 08:00"
+habitat retire hn-digest
 ```
 
 Bring the agent you already have: Habitat wraps any process (for example
@@ -63,7 +79,8 @@ adapters for frameworks such as the Claude Agent SDK and LangGraph.
 - [ ] Remote body: any Linux server over SSH
 - [x] Agent loop: the mind chooses tools (`web.fetch`, `file.read`, `file.write`, `finish`) until the goal is met
 - [x] Memory: working memory summarized as it grows, and facts the agent saves on purpose
-- [ ] `create`, `run`, `move`, `sleep`, `retire` (`create`, `set` and `run` done)
+- [x] Agents defined in Markdown with frontmatter; AGENTS.md supported
+- [ ] `create`, `run`, `move`, `sleep`, `retire` (`create`, `set`, `run` and `memory` done)
 - [x] Minds: Anthropic, OpenAI, OpenRouter, Fireworks, Ollama and any OpenAI-compatible API with tool use
 - [ ] Egress broker with secret injection and per-domain logging
 - [ ] Claude Agent SDK adapter
@@ -82,6 +99,7 @@ crates/
   broker/    egress policy and secret resolution
   cli/       the `habitat` command (published as `habitat-ai`)
 spec/        the history format specification
+examples/    agent definitions you can run
 docs/        how things work and why we decided them
 packages/    npm and PyPI distribution packages
 ```

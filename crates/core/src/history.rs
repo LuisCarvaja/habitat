@@ -275,7 +275,8 @@ fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn now() -> String {
+/// The current time in UTC, RFC 3339.
+pub fn now() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_else(|_| String::from("1970-01-01T00:00:00Z"))

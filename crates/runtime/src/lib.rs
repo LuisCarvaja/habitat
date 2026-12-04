@@ -630,6 +630,8 @@ mod tests {
                 cost_usd: Some(self.cost),
                 tool_calls: Vec::new(),
                 stop_reason: None,
+                reasoning: None,
+                reasoning_details: None,
             })
         }
     }

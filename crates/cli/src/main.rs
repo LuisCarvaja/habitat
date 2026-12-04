@@ -14,6 +14,7 @@ use habitat_runtime::memory::{self, Recall};
 use habitat_runtime::{Outcome, tools};
 
 use clap::{Parser, Subcommand};
+use habitat_core::definition::AgentDefinition;
 use habitat_core::history::{History, Record};
 use habitat_core::{CoreError, Goal, Limits, LogEntry};
 use habitat_runtime::Runner;
@@ -37,39 +38,41 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Create an agent with a goal, a done condition, a budget and a lifetime.
+    /// Create an agent from flags, from a definition file, or both (flags win).
     Create {
-        /// Name of the agent (a-z, 0-9, `-`, `_`).
-        name: String,
+        /// Name of the agent (a-z, 0-9, `-`, `_`). Can come from the file's `name`.
+        name: Option<String>,
+        /// A Markdown definition: optional frontmatter (goal, done_when, mind, budget_usd,
+        /// tools, ...) and a body with the agent's prompt. A plain AGENTS.md works too.
+        #[arg(long, value_name = "FILE", alias = "instructions")]
+        from: Option<PathBuf>,
         /// What the agent should achieve.
         #[arg(long)]
-        goal: String,
-        /// How we know the goal is met.
+        goal: Option<String>,
+        /// How its owner checks that the goal is met.
         #[arg(long)]
-        done: String,
-        /// Maximum spend in US dollars.
-        #[arg(long, default_value_t = 10.0)]
-        budget: f64,
-        /// Maximum lifetime in days.
-        #[arg(long, default_value_t = 30)]
-        ttl_days: u32,
+        done: Option<String>,
+        /// Maximum spend in US dollars (default 10).
+        #[arg(long)]
+        budget: Option<f64>,
+        /// Maximum lifetime in days (default 30).
+        #[arg(long)]
+        ttl_days: Option<u32>,
         /// Default mind, for example `openrouter/<vendor>/<model>`.
         #[arg(long)]
         mind: Option<String>,
-        /// A text or Markdown file with instructions for the agent. Its text is kept in the history.
-        #[arg(long, value_name = "FILE")]
-        instructions: Option<PathBuf>,
     },
-    /// Change an agent's default mind or instructions. Every change is kept in the log.
+    /// Update an agent's definition or default mind. Every change is kept in the log.
     Set {
         /// Name of the agent.
         name: String,
+        /// A new definition file. Its goal, done condition, budget and lifetime, if set,
+        /// must match the agent's: those are fixed at creation.
+        #[arg(long, value_name = "FILE", alias = "instructions")]
+        from: Option<PathBuf>,
         /// New default mind.
         #[arg(long)]
         mind: Option<String>,
-        /// A file with the new instructions.
-        #[arg(long, value_name = "FILE")]
-        instructions: Option<PathBuf>,
     },
     /// List agents.
     List,
@@ -103,14 +106,19 @@ enum Command {
         /// Defaults to the agent's own mind. With --demo, it writes the summary in step 5.
         #[arg(long)]
         mind: Option<String>,
-        /// Stop after this step number, counting steps already in the log.
-        #[arg(long, default_value_t = 60, value_name = "STEP")]
-        max_steps: u64,
-        /// Summarize older steps when the conversation passes this many tokens (estimated).
-        #[arg(long, default_value_t = 24_000, value_name = "TOKENS")]
-        compact_at: u64,
+        /// Stop after this step number, counting steps already in the log (default 60).
+        #[arg(long, value_name = "STEP")]
+        max_steps: Option<u64>,
+        /// Ask the mind to reason with this effort before each answer.
+        /// Supported by OpenRouter and OpenAI-style providers.
+        #[arg(long, value_name = "EFFORT", value_parser = ["none", "minimal", "low", "medium", "high", "xhigh", "max"])]
+        reasoning: Option<String>,
+        /// Summarize older steps when the conversation passes this many tokens,
+        /// estimated (default 24000).
+        #[arg(long, value_name = "TOKENS")]
+        compact_at: Option<u64>,
         /// Only let `web.fetch` reach this domain and its subdomains. Repeat for more.
-        /// Without it, any domain is allowed.
+        /// Overrides the definition's `allow_domains`. Without either, any domain is allowed.
         #[arg(long = "allow-domain", value_name = "DOMAIN")]
         allow_domains: Vec<String>,
         /// Price of the mind's input, in US dollars per million tokens. Used for the budget.
@@ -186,28 +194,52 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
     match command {
         Command::Create {
             name,
+            from,
             goal,
             done,
             budget,
             ttl_days,
             mind,
-            instructions,
         } => {
-            // Check the inputs before creating anything.
-            let instructions = instructions.map(read_instructions).transpose()?;
+            // Check every input before creating anything.
+            let (text, def) = match from {
+                Some(path) => {
+                    let text = read_definition(&path)?;
+                    let def = AgentDefinition::parse(&text)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    (Some(text), def)
+                }
+                None => (None, AgentDefinition::default()),
+            };
+            let Some(name) = name.or(def.name.clone()) else {
+                eprintln!(
+                    "habitat create: give the agent a name, or set `name` in the definition."
+                );
+                return Ok(ExitCode::from(2));
+            };
+            let (Some(objective), Some(done_when)) =
+                (goal.or(def.goal.clone()), done.or(def.done_when.clone()))
+            else {
+                eprintln!(
+                    "habitat create: an agent needs a goal and a done condition. Pass --goal and --done, \
+                     or set `goal` and `done_when` in the definition's frontmatter."
+                );
+                return Ok(ExitCode::from(2));
+            };
+            let mind = mind.or(def.mind.clone());
             if let Some(spec) = &mind {
                 HttpMind::from_spec_with(spec, |_| Some(String::new()))?;
             }
-            let goal = Goal {
-                objective: goal,
-                done_when: done,
-            };
             let limits = Limits {
-                budget_usd: budget,
-                ttl_days,
+                budget_usd: budget.or(def.budget_usd).unwrap_or(10.0),
+                ttl_days: ttl_days.or(def.ttl_days).unwrap_or(30),
+            };
+            let goal = Goal {
+                objective,
+                done_when,
             };
             let mut history = History::create(root, &name, goal, limits)?;
-            if let Some(text) = &instructions {
+            if let Some(text) = &text {
                 history.set_instructions(text)?;
             }
             if let Some(spec) = &mind {
@@ -224,19 +256,53 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 println!("Next: `habitat run {name}`.");
             }
         }
-        Command::Set {
-            name,
-            mind,
-            instructions,
-        } => {
-            if mind.is_none() && instructions.is_none() {
-                eprintln!("habitat set: pass --mind and/or --instructions.");
+        Command::Set { name, from, mind } => {
+            if mind.is_none() && from.is_none() {
+                eprintln!("habitat set: pass --from and/or --mind.");
                 return Ok(ExitCode::from(2));
             }
             let mut history = History::open(root, &name)?;
-            if let Some(path) = instructions {
-                let digest = history.set_instructions(&read_instructions(path)?)?;
-                println!("Instructions updated ({}).", short_digest(&digest));
+            let manifest = history.manifest()?;
+            let mut mind = mind;
+            if let Some(path) = from {
+                let text = read_definition(&path)?;
+                let def = AgentDefinition::parse(&text)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let fixed = [
+                    (
+                        "goal",
+                        def.goal
+                            .as_deref()
+                            .is_some_and(|g| g != manifest.goal.objective),
+                    ),
+                    (
+                        "done_when",
+                        def.done_when
+                            .as_deref()
+                            .is_some_and(|d| d != manifest.goal.done_when),
+                    ),
+                    (
+                        "budget_usd",
+                        def.budget_usd
+                            .is_some_and(|b| b != manifest.limits.budget_usd),
+                    ),
+                    (
+                        "ttl_days",
+                        def.ttl_days.is_some_and(|t| t != manifest.limits.ttl_days),
+                    ),
+                ];
+                if let Some((key, _)) = fixed.iter().find(|(_, changed)| *changed) {
+                    return Err(format!(
+                        "`{key}` differs from the agent's. Goal, done condition, budget and lifetime are fixed \
+                         at creation; create a new agent to change them."
+                    )
+                    .into());
+                }
+                let digest = history.set_instructions(&text)?;
+                println!("Definition updated ({}).", short_digest(&digest));
+                if mind.is_none() && def.mind.is_some() && def.mind != manifest.mind {
+                    mind = def.mind;
+                }
             }
             if let Some(spec) = mind {
                 HttpMind::from_spec_with(&spec, |_| Some(String::new()))?;
@@ -262,28 +328,68 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             println!("State:    {:?}", manifest.state);
             println!("Goal:     {}", manifest.goal.objective);
             println!("Done:     {}", manifest.goal.done_when);
+            let days = if manifest.limits.ttl_days == 1 {
+                "day"
+            } else {
+                "days"
+            };
             println!(
-                "Limits:   ${:.2} budget, {} days",
+                "Limits:   ${:.2} budget, {} {days}",
                 manifest.limits.budget_usd, manifest.limits.ttl_days
             );
             println!("Mind:     {}", manifest.mind.as_deref().unwrap_or("(none)"));
             match history.instructions()? {
-                Some(text) => println!(
-                    "Instruct: {} ({} chars, {})",
-                    text.lines()
-                        .next()
-                        .unwrap_or("")
-                        .chars()
-                        .take(50)
-                        .collect::<String>(),
-                    text.chars().count(),
-                    short_digest(manifest.instructions_digest.as_deref().unwrap_or(""))
-                ),
-                None => println!("Instruct: (none)"),
+                Some(text) => {
+                    let def = AgentDefinition::parse(&text).unwrap_or_default();
+                    let label = def.description.clone().unwrap_or_else(|| {
+                        let body = if def.body.is_empty() {
+                            &text
+                        } else {
+                            &def.body
+                        };
+                        body.lines()
+                            .map(|l| l.trim_start_matches('#').trim())
+                            .find(|l| !l.is_empty())
+                            .unwrap_or("")
+                            .chars()
+                            .take(60)
+                            .collect()
+                    });
+                    let digest = manifest.instructions_digest.as_deref().unwrap_or("");
+                    println!(
+                        "Def:      {label} ({} chars, {})",
+                        text.chars().count(),
+                        short_digest(digest)
+                    );
+                    if let Some(tools) = &def.tools {
+                        println!("Tools:    {} + finish", tools.join(", "));
+                    }
+                }
+                None => println!("Def:      (none)"),
             }
             println!("Created:  {}", manifest.created_at);
             let plural = if records.len() == 1 { "" } else { "s" };
             println!("Log:      {} record{plural}", records.len());
+            let (calls, spent, unknown) =
+                records
+                    .iter()
+                    .fold((0, 0.0, 0), |(n, usd, unknown), r| match &r.entry {
+                        LogEntry::ModelCall { response, .. } => match response["cost_usd"].as_f64()
+                        {
+                            Some(cost) => (n + 1, usd + cost, unknown),
+                            None => (n + 1, usd, unknown + 1),
+                        },
+                        _ => (n, usd, unknown),
+                    });
+            let note = if unknown > 0 {
+                format!(" ({unknown} with unknown cost)")
+            } else {
+                String::new()
+            };
+            println!(
+                "Spent:    ${spent:.4} of ${:.2} on {calls} model calls{note}",
+                manifest.limits.budget_usd
+            );
         }
         Command::Memory { name } => {
             let history = History::open(root, &name)?;
@@ -318,6 +424,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             name,
             mind,
             max_steps,
+            reasoning,
             compact_at,
             allow_domains,
             price_in,
@@ -338,6 +445,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                     RunLimits {
                         max_steps,
                         compact_at,
+                        reasoning,
                     },
                     allow_domains,
                 );
@@ -363,8 +471,9 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
 
 /// Limits for one run of the agent loop.
 struct RunLimits {
-    max_steps: u64,
-    compact_at: u64,
+    max_steps: Option<u64>,
+    compact_at: Option<u64>,
+    reasoning: Option<String>,
 }
 
 /// Runs the agent loop with a real mind and the built-in tools.
@@ -392,12 +501,38 @@ fn run_agent(
         );
         return Ok(ExitCode::from(2));
     };
-    let mind = build_mind(&spec, price_in, price_out)?;
-    let instructions = history.instructions()?;
+    let definition = match history.instructions()? {
+        Some(text) => AgentDefinition::parse(&text)?,
+        None => AgentDefinition::default(),
+    };
+    let mut mind = build_mind(&spec, price_in, price_out)?;
+    if let Some(effort) = limits.reasoning.as_ref().or(definition.reasoning.as_ref()) {
+        if mind.supports_reasoning_effort() {
+            mind = mind.with_reasoning_effort(effort.clone());
+        } else {
+            eprintln!("note: --reasoning is not supported for {spec} yet; ignoring it.");
+        }
+    }
     let workspace = history.dir().join("workspace");
     std::fs::create_dir_all(&workspace)?;
-    let egress = (!allow_domains.is_empty()).then(|| EgressPolicy::allow(allow_domains));
-    let tools = tools::builtin(&workspace, egress);
+    let domains = if allow_domains.is_empty() {
+        definition.allow_domains.clone().unwrap_or_default()
+    } else {
+        allow_domains
+    };
+    let egress = (!domains.is_empty() && !domains.iter().any(|d| d == "*"))
+        .then(|| EgressPolicy::allow(domains));
+    let allowed_tools = definition.tools.clone();
+    let tools: Vec<_> = tools::builtin(&workspace, egress)
+        .into_iter()
+        .filter(|t| {
+            allowed_tools
+                .as_ref()
+                .is_none_or(|list| list.contains(&t.spec().name))
+        })
+        .collect();
+    // AGENTS.md in the workspace is project context, as other agent tools read it.
+    let project_context = std::fs::read_to_string(workspace.join("AGENTS.md")).ok();
 
     let mut runner = Runner::new(history)?;
     if let Some(step) = runner.last_committed_step() {
@@ -407,16 +542,27 @@ fn run_agent(
     }
     println!("Workspace: {}\n", workspace.display());
 
+    let today = habitat_core::history::now();
     let spec_view = AgentSpec {
         name,
         objective: &manifest.goal.objective,
         done_when: &manifest.goal.done_when,
-        instructions: instructions.as_deref(),
+        instructions: Some(definition.body.as_str()).filter(|b| !b.is_empty()),
+        project_context: project_context.as_deref(),
+        today: today.get(..10),
     };
+    let defaults = AgentConfig::default();
     let config = AgentConfig {
-        max_steps: limits.max_steps,
-        compact_at_tokens: limits.compact_at,
-        ..AgentConfig::default()
+        max_steps: limits
+            .max_steps
+            .or(definition.max_steps)
+            .unwrap_or(defaults.max_steps),
+        compact_at_tokens: limits
+            .compact_at
+            .or(definition.compact_at)
+            .unwrap_or(defaults.compact_at_tokens),
+        allowed_tools,
+        ..defaults
     };
     let result = agent::run(
         &mut runner,
@@ -562,9 +708,9 @@ fn build_mind(
     Ok(mind)
 }
 
-fn read_instructions(path: PathBuf) -> Result<String, Box<dyn Error>> {
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read instructions from {}: {e}", path.display()))?;
+fn read_definition(path: &std::path::Path) -> Result<String, Box<dyn Error>> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if text.trim().is_empty() {
         return Err(format!("{} is empty", path.display()).into());
     }
@@ -640,13 +786,13 @@ mod tests {
     fn create_then_status_and_log_work() {
         let root = tempfile::tempdir().unwrap();
         let create = Command::Create {
-            name: "watcher".into(),
-            goal: "Track prices".into(),
-            done: "8 reports".into(),
-            budget: 30.0,
-            ttl_days: 90,
+            name: Some("watcher".into()),
+            from: None,
+            goal: Some("Track prices".into()),
+            done: Some("8 reports".into()),
+            budget: Some(30.0),
+            ttl_days: Some(90),
             mind: Some("ollama/qwen3".into()),
-            instructions: None,
         };
         assert_eq!(execute(create, root.path()).unwrap(), ExitCode::SUCCESS);
         let status = Command::Status {
@@ -660,58 +806,103 @@ mod tests {
         assert_eq!(execute(log, root.path()).unwrap(), ExitCode::SUCCESS);
     }
 
-    #[test]
-    fn run_needs_a_mind_and_set_records_changes() {
-        let root = tempfile::tempdir().unwrap();
-        let instructions = root.path().join("instructions.md");
-        std::fs::write(&instructions, "Be brief.").unwrap();
+    const DEFINITION: &str = "---\n\
+        name: news\n\
+        mind: ollama/qwen3\n\
+        goal: Summarize the news\n\
+        done_when: report.md summarizes 5 stories\n\
+        budget_usd: 2\n\
+        tools: [web.fetch, file.write]\n\
+        ---\n\
+        # Role\nYou are a news analyst.\n";
+
+    fn create_from(root: &std::path::Path, file: &std::path::Path, name: Option<&str>) -> ExitCode {
         let create = Command::Create {
-            name: "a".into(),
-            goal: "g".into(),
-            done: "d".into(),
-            budget: 1.0,
-            ttl_days: 1,
+            name: name.map(str::to_owned),
+            from: Some(file.to_owned()),
+            goal: None,
+            done: None,
+            budget: None,
+            ttl_days: None,
             mind: None,
-            instructions: Some(instructions.clone()),
+        };
+        execute(create, root).unwrap()
+    }
+
+    #[test]
+    fn an_agent_can_be_created_from_a_definition_file() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("news.md");
+        std::fs::write(&file, DEFINITION).unwrap();
+        assert_eq!(create_from(root.path(), &file, None), ExitCode::SUCCESS);
+
+        let history = History::open(root.path(), "news").unwrap();
+        let manifest = history.manifest().unwrap();
+        assert_eq!(manifest.goal.objective, "Summarize the news");
+        assert_eq!(manifest.limits.budget_usd, 2.0);
+        assert_eq!(manifest.mind.as_deref(), Some("ollama/qwen3"));
+        assert_eq!(history.instructions().unwrap().as_deref(), Some(DEFINITION));
+
+        // Prompt and tools may change; goal and budget are fixed at creation.
+        std::fs::write(
+            &file,
+            DEFINITION.replace("news analyst", "careful news analyst"),
+        )
+        .unwrap();
+        let set = |root: &std::path::Path| Command::Set {
+            name: "news".into(),
+            from: Some(root.join("news.md")),
+            mind: None,
+        };
+        assert_eq!(
+            execute(set(root.path()), root.path()).unwrap(),
+            ExitCode::SUCCESS
+        );
+        std::fs::write(&file, DEFINITION.replace("budget_usd: 2", "budget_usd: 50")).unwrap();
+        let err = execute(set(root.path()), root.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("budget_usd"), "{err}");
+    }
+
+    #[test]
+    fn a_plain_agents_md_needs_a_name_goal_and_done_condition() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("AGENTS.md");
+        std::fs::write(&file, "# Project\nRun tests before finishing.\n").unwrap();
+        assert_eq!(
+            create_from(root.path(), &file, Some("a")),
+            ExitCode::from(2)
+        );
+        let create = Command::Create {
+            name: Some("a".into()),
+            from: Some(file),
+            goal: Some("g".into()),
+            done: Some("d".into()),
+            budget: None,
+            ttl_days: None,
+            mind: None,
         };
         assert_eq!(execute(create, root.path()).unwrap(), ExitCode::SUCCESS);
-        let run = |root: &std::path::Path| {
-            run_agent(
-                root,
-                "a",
-                None,
-                None,
-                None,
-                RunLimits {
-                    max_steps: 10,
-                    compact_at: 24_000,
-                },
-                Vec::new(),
-            )
-            .unwrap()
-        };
-        assert_eq!(run(root.path()), ExitCode::from(2));
-
-        let set = Command::Set {
-            name: "a".into(),
-            mind: Some("ollama/qwen3".into()),
-            instructions: Some(instructions),
-        };
-        assert_eq!(execute(set, root.path()).unwrap(), ExitCode::SUCCESS);
-        let history = History::open(root.path(), "a").unwrap();
-        assert_eq!(
-            history.manifest().unwrap().mind.as_deref(),
-            Some("ollama/qwen3")
-        );
-        assert_eq!(
-            history.instructions().unwrap().as_deref(),
-            Some("Be brief.")
-        );
-
+        let run = run_agent(
+            root.path(),
+            "a",
+            None,
+            None,
+            None,
+            RunLimits {
+                max_steps: Some(10),
+                compact_at: None,
+                reasoning: None,
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(run, ExitCode::from(2), "no mind yet");
         let bad = Command::Set {
             name: "a".into(),
+            from: None,
             mind: Some("nonsense".into()),
-            instructions: None,
         };
         assert!(execute(bad, root.path()).is_err());
     }

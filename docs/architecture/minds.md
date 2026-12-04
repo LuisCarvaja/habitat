@@ -118,6 +118,15 @@ Anthropic `tool_use` / `tool_result` blocks, and OpenAI `tool_calls` / `tool`
 messages. The agent loop that uses them is described in
 [agent-loop.md](agent-loop.md).
 
+## Reasoning
+
+`HttpMind::with_reasoning_effort` asks reasoning models to think before
+answering: `reasoning: {"effort": ...}` for OpenRouter, `reasoning_effort` for
+other OpenAI-style providers. Reasoning returned by the provider (`reasoning`
+or `reasoning_content`, and OpenRouter's `reasoning_details`) is kept in the
+answer and sent back with the assistant message on later turns. Anthropic
+extended thinking is not supported yet.
+
 ## Not built yet
 
 - Streaming answers.

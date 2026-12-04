@@ -6,7 +6,7 @@
 //!
 //! | Tool | Effect | What it does |
 //! | --- | --- | --- |
-//! | `web.fetch` | Read | GET a web page and return its text |
+//! | `web.fetch` | Read | GET a web page and return its text, with links |
 //! | `file.read` | Read | Read a file from the agent's workspace |
 //! | `file.write` | External | Write a file in the agent's workspace |
 //! | `finish` | Read | Declare the goal met (handled by the agent loop) |
@@ -24,7 +24,7 @@ use std::time::Duration;
 pub const FINISH: &str = "finish";
 
 /// Most characters of a page or file returned to the model.
-pub const MAX_CONTENT_CHARS: usize = 12_000;
+pub const MAX_CONTENT_CHARS: usize = 20_000;
 
 /// Something the agent can do.
 pub trait Tool {
@@ -77,8 +77,9 @@ impl Tool for WebFetch {
         ToolSpec {
             name: "web.fetch".into(),
             description:
-                "Fetch a web page with HTTP GET and return its readable text (HTML tags removed). \
-                          Long pages are cut."
+                "Fetch a web page with HTTP GET and return its readable text. HTML tags are \
+                 removed and links are kept as `text (url)`, so you can follow them. Long pages \
+                 are cut at 20,000 characters."
                     .into(),
             input_schema: json!({
                 "type": "object",
@@ -129,7 +130,7 @@ impl Tool for WebFetch {
             .map_err(|e| format!("cannot read {url}: {e}"))?;
         let body = String::from_utf8_lossy(&raw);
         let text = if content_type.contains("html") || body.trim_start().starts_with('<') {
-            html_to_text(&body)
+            html_to_text(&body, Some(url))
         } else {
             body.into_owned()
         };
@@ -242,12 +243,14 @@ fn cut(text: &str, max: usize) -> (String, bool) {
     }
 }
 
-/// Very small HTML-to-text: drops scripts, styles and tags, decodes a few
-/// entities and collapses blank space. Good enough for a model to read.
-pub fn html_to_text(html: &str) -> String {
+/// Very small HTML-to-text: drops scripts, styles and tags, keeps links as
+/// `text (url)` (resolved against `base`), decodes a few entities and
+/// collapses blank space. Good enough for a model to read and follow links.
+pub fn html_to_text(html: &str, base: Option<&str>) -> String {
     let mut out = String::with_capacity(html.len() / 3);
     let lower = html.to_ascii_lowercase();
     let bytes = html.as_bytes();
+    let mut link: Option<(String, usize)> = None;
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<' {
@@ -260,6 +263,18 @@ pub fn html_to_text(html: &str) -> String {
             }
             let end = lower[i..].find('>').map_or(bytes.len(), |p| i + p + 1);
             let tag = &lower[i..end];
+            if tag.starts_with("<a ") || tag.starts_with("<a\n") {
+                link = attribute(&html[i..end], "href")
+                    .and_then(|href| resolve(base, &decode(&href)))
+                    .map(|url| (url, out.len()));
+            } else if tag.starts_with("</a") {
+                if let Some((url, start)) = link.take() {
+                    let text = out[start..].trim();
+                    if !text.is_empty() && text != url {
+                        out.push_str(&format!(" ({url})"));
+                    }
+                }
+            }
             if [
                 "<br", "<p", "</p", "<div", "</div", "<li", "<tr", "<h1", "<h2", "<h3", "</h",
             ]
@@ -267,7 +282,7 @@ pub fn html_to_text(html: &str) -> String {
             .any(|t| tag.starts_with(t))
             {
                 out.push('\n');
-            } else {
+            } else if !tag.starts_with("<a") && !tag.starts_with("</a") {
                 out.push(' ');
             }
             i = end;
@@ -277,13 +292,7 @@ pub fn html_to_text(html: &str) -> String {
             i = next;
         }
     }
-    let decoded = out
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'");
+    let decoded = decode(&out);
     let mut lines = Vec::new();
     for line in decoded.lines() {
         let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -292,6 +301,70 @@ pub fn html_to_text(html: &str) -> String {
         }
     }
     lines.join("\n")
+}
+
+fn decode(text: &str) -> String {
+    text.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&amp;", "&")
+}
+
+/// The value of `name="..."` (or single-quoted, or bare) inside a tag.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find(name) {
+        let start = from + pos;
+        from = start + name.len();
+        let before_ok = start > 0 && lower.as_bytes()[start - 1].is_ascii_whitespace();
+        let rest = lower[from..].trim_start();
+        if !before_ok || !rest.starts_with('=') {
+            continue;
+        }
+        let offset = tag.len() - rest.len() + 1;
+        let value = tag[offset..].trim_start();
+        return Some(match value.chars().next()? {
+            q @ ('"' | '\'') => value[1..].split(q).next()?.to_owned(),
+            _ => value
+                .split(|c: char| c.is_whitespace() || c == '>')
+                .next()?
+                .to_owned(),
+        });
+    }
+    None
+}
+
+/// Resolves `href` against the page URL. Returns `None` for links a model
+/// cannot follow with `web.fetch` (anchors, `javascript:`, `mailto:`, ...).
+fn resolve(base: Option<&str>, href: &str) -> Option<String> {
+    let href = href.trim();
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return Some(href.to_owned());
+    }
+    if href.is_empty() || href.starts_with('#') || href.contains(':') && !href.starts_with('/') {
+        return None;
+    }
+    let base = base?;
+    let (scheme, rest) = base.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let origin = format!("{scheme}://{authority}");
+    if let Some(stripped) = href.strip_prefix("//") {
+        return Some(format!("{scheme}://{stripped}"));
+    }
+    if href.starts_with('/') {
+        return Some(format!("{origin}{href}"));
+    }
+    let path = rest[authority.len()..]
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    let dir = path.rfind('/').map_or("/", |p| &path[..=p]);
+    let dir = if dir.is_empty() { "/" } else { dir };
+    Some(format!("{origin}{dir}{href}"))
 }
 
 #[cfg(test)]
@@ -350,6 +423,48 @@ mod tests {
     fn html_becomes_readable_text() {
         let html = "<html><head><style>p{}</style><script>alert(1)</script></head>\
                     <body><h1>Prices</h1><p>Acme &amp; Co: <b>$107</b></p></body></html>";
-        assert_eq!(html_to_text(html), "Prices\nAcme & Co: $107");
+        assert_eq!(html_to_text(html, None), "Prices\nAcme & Co: $107");
+    }
+
+    #[test]
+    fn links_are_kept_and_resolved() {
+        let html = r##"<tr><td><span class="titleline"><a href="https://github.com/x/y">Memtest86 v9.10</a></span>
+            <a href="item?id=42">185&nbsp;comments</a> <a href='/user?id=bob'>bob</a>
+            <a href="//cdn.example.com/a.js">cdn</a> <a href="#top">top</a>
+            <a href="javascript:void(0)">hide</a> <a href="mailto:a@b.c">mail</a>
+            <a href="https://x.test/?a=1&amp;b=2">https://x.test/?a=1&b=2</a></td></tr>"##;
+        let text = html_to_text(html, Some("https://news.ycombinator.com/news?p=1"));
+        assert!(
+            text.contains("Memtest86 v9.10 (https://github.com/x/y)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("185 comments (https://news.ycombinator.com/item?id=42)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("bob (https://news.ycombinator.com/user?id=bob)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("cdn (https://cdn.example.com/a.js)"),
+            "{text}"
+        );
+        for unfollowable in ["#top", "javascript", "mailto"] {
+            assert!(!text.contains(unfollowable), "{text}");
+        }
+        assert!(text.contains("top") && text.contains("hide") && text.contains("mail"));
+        assert!(
+            !text.contains("(https://x.test/?a=1&b=2)"),
+            "a link whose text is its url is not repeated"
+        );
+        assert_eq!(
+            resolve(Some("https://a.com/docs/guide/intro.html"), "setup.html").as_deref(),
+            Some("https://a.com/docs/guide/setup.html")
+        );
+        assert_eq!(
+            resolve(Some("https://a.com"), "x").as_deref(),
+            Some("https://a.com/x")
+        );
     }
 }

@@ -26,6 +26,20 @@ pub struct AgentConfig {
     pub compact_at_tokens: u64,
     /// Messages always kept as they are when summarizing.
     pub keep_recent: usize,
+    /// Tools the agent may use, from its definition. `None` allows all.
+    /// `finish` is always allowed.
+    pub allowed_tools: Option<Vec<String>>,
+}
+
+impl AgentConfig {
+    /// True if the agent may use the tool named `name`.
+    pub fn allowed(&self, name: &str) -> bool {
+        name == FINISH
+            || self
+                .allowed_tools
+                .as_ref()
+                .is_none_or(|list| list.iter().any(|t| t == name))
+    }
 }
 
 impl Default for AgentConfig {
@@ -35,6 +49,7 @@ impl Default for AgentConfig {
             max_tokens: 4096,
             compact_at_tokens: 24_000,
             keep_recent: 6,
+            allowed_tools: None,
         }
     }
 }
@@ -98,34 +113,62 @@ pub struct AgentSpec<'a> {
     pub objective: &'a str,
     /// When the goal is met.
     pub done_when: &'a str,
-    /// The current instructions, if any.
+    /// The author's prompt: the body of the agent's definition, used verbatim.
     pub instructions: Option<&'a str>,
+    /// Project context from an `AGENTS.md` in the workspace, if there is one.
+    pub project_context: Option<&'a str>,
+    /// Today's date (UTC), so the agent knows what "today" means.
+    pub today: Option<&'a str>,
 }
 
-/// Builds the system prompt from the agent's definition and its tools.
-pub fn system_prompt(agent: &AgentSpec<'_>, tools: &[ToolSpec], budget_usd: f64) -> String {
+/// Builds the system prompt.
+///
+/// Habitat only states facts about the runtime: the goal and its check, the
+/// tools, the budget, and how steps, memory and `finish` work. It gives no
+/// advice on how to do the work: that is the agent author's prompt, which
+/// follows verbatim.
+pub fn system_prompt(
+    agent: &AgentSpec<'_>,
+    tools: &[ToolSpec],
+    budget_usd: f64,
+    budget_left_usd: f64,
+) -> String {
+    let today = agent
+        .today
+        .map(|d| format!("Today is {d} (UTC).\n"))
+        .unwrap_or_default();
     let mut prompt = format!(
-        "You are {name}, a long-lived agent run by Habitat AI.\n\n\
+        "You are {name}, an agent running on Habitat AI.\n{today}\n\
          ## Goal\n{objective}\n\n\
          ## Done when\n{done_when}\n\n\
-         ## How you work\n\
-         - Work step by step with your tools. Every tool call is recorded; if your machine stops, \
-         you continue later from where you were.\n\
+         ## Runtime\n\
+         - Every answer and every tool call is a recorded step. If your machine stops, you \
+         continue from your last step.\n\
          - Your workspace is a private folder. File paths are relative to it.\n\
-         - Your budget is ${budget_usd:.2} for model use. Be efficient.\n\
-         - When the done condition is met, call `finish` with a summary of how it was met. \
-         Do not call it before.\n\n\
+         - Budget for model use: ${budget_usd:.2}, ${budget_left_usd:.2} left.\n\
+         - Older steps may be replaced by a summary to save space.{memory}\n\
+         - Call `finish` once the goal is met. The run ends and you are retired.\n\n\
          ## Tools\n",
         name = agent.name,
         objective = agent.objective,
         done_when = agent.done_when,
+        memory = if tools.iter().any(|t| t.name == memory::SAVE) {
+            " Facts you save with `memory.save` stay in this prompt."
+        } else {
+            ""
+        },
     );
     for tool in tools {
         prompt.push_str(&format!("- `{}`: {}\n", tool.name, tool.description));
     }
     if let Some(instructions) = agent.instructions.filter(|i| !i.trim().is_empty()) {
-        prompt.push_str("\n## Instructions from your owner\n");
+        prompt.push_str("\n## Agent definition\n");
         prompt.push_str(instructions.trim());
+        prompt.push('\n');
+    }
+    if let Some(context) = agent.project_context.filter(|c| !c.trim().is_empty()) {
+        prompt.push_str("\n## Project context (AGENTS.md)\n");
+        prompt.push_str(context.trim());
         prompt.push('\n');
     }
     prompt
@@ -135,8 +178,7 @@ pub fn system_prompt(agent: &AgentSpec<'_>, tools: &[ToolSpec], budget_usd: f64)
 const KICKOFF: &str = "Start working on your goal now.";
 
 /// Sent when the model answers without calling a tool.
-const NUDGE: &str = "Continue working on your goal with your tools. \
-                     If the done condition is met, call `finish`.";
+const NUDGE: &str = "Continue with your tools, or call `finish` if the goal is met.";
 
 /// Runs the loop until the agent finishes, hits the step limit, or fails.
 pub fn run(
@@ -148,9 +190,12 @@ pub fn run(
     on_event: &mut dyn FnMut(AgentEvent<'_>),
 ) -> Result<AgentEnd, RunError> {
     let mut specs: Vec<ToolSpec> = tools.iter().map(|t| t.spec()).collect();
-    specs.extend(memory::tool_specs());
+    specs.extend(
+        memory::tool_specs()
+            .into_iter()
+            .filter(|t| config.allowed(&t.name)),
+    );
     specs.push(tools::finish_spec());
-    let base_system = system_prompt(agent, &specs, runner.budget_usd());
     let mut facts = Facts::default();
     let mut messages = vec![Message::user(KICKOFF)];
     let mut step = 1;
@@ -159,7 +204,11 @@ pub fn run(
         if step > config.max_steps {
             return Ok(AgentEnd::StepLimit { step: step - 1 });
         }
-        let system = format!("{base_system}{}", facts.prompt_section());
+        let system = format!(
+            "{}{}",
+            system_prompt(agent, &specs, runner.budget_usd(), runner.budget_left_usd()),
+            facts.prompt_section()
+        );
 
         // Compact: a recorded summary is replayed where it was taken; a new
         // one is taken when the conversation is too large.
@@ -257,7 +306,9 @@ pub fn run(
                 runner.step(step, FINISH, Effect::Read, &description, |_| {
                     Ok(json!({"finished": true, "summary": summary}))
                 })?
-            } else if call.name == memory::SAVE || call.name == memory::FORGET {
+            } else if (call.name == memory::SAVE || call.name == memory::FORGET)
+                && config.allowed(&call.name)
+            {
                 // Memory changes are decided from the input and the facts so
                 // far, so replaying the log rebuilds the same facts.
                 let key = call.input["key"].as_str().unwrap_or("").to_owned();
@@ -311,6 +362,12 @@ pub fn run(
 
 fn assistant_message(answer: &ModelResponse) -> Message {
     let mut content = Vec::new();
+    if answer.reasoning.is_some() || answer.reasoning_details.is_some() {
+        content.push(Part::Reasoning {
+            text: answer.reasoning.clone().unwrap_or_default(),
+            details: answer.reasoning_details.clone(),
+        });
+    }
     if !answer.text.is_empty() {
         content.push(Part::Text {
             text: answer.text.clone(),
@@ -323,7 +380,7 @@ fn assistant_message(answer: &ModelResponse) -> Message {
             input: call.input.clone(),
         });
     }
-    if content.is_empty() {
+    if content.iter().all(|p| matches!(p, Part::Reasoning { .. })) {
         content.push(Part::Text {
             text: "(no answer)".into(),
         });
@@ -395,6 +452,8 @@ mod tests {
                     cost_usd: Some(0.001),
                     tool_calls: Vec::new(),
                     stop_reason: None,
+                    reasoning: None,
+                    reasoning_details: None,
                 });
             }
             let i = self.calls.get();
@@ -422,6 +481,8 @@ mod tests {
                 cost_usd: Some(0.01),
                 tool_calls: calls,
                 stop_reason: None,
+                reasoning: None,
+                reasoning_details: None,
             })
         }
     }
@@ -469,6 +530,8 @@ mod tests {
             objective: "Count twice",
             done_when: "Counted twice",
             instructions: Some("Use the count tool."),
+            project_context: None,
+            today: None,
         }
     }
 
@@ -753,6 +816,57 @@ mod tests {
             resumed[0].messages[0]
                 .text()
                 .contains("Summary of your work so far")
+        );
+    }
+
+    #[test]
+    fn the_runtime_prompt_is_neutral_and_the_definition_is_verbatim() {
+        let spec = AgentSpec {
+            today: Some("2026-12-04"),
+            project_context: Some("Run `cargo test` before finishing."),
+            ..spec()
+        };
+        let prompt = system_prompt(&spec, &[tools::finish_spec()], 1.0, 0.25);
+        assert!(prompt.contains("Today is 2026-12-04 (UTC)."));
+        assert!(prompt.contains("$1.00, $0.25 left"));
+        assert!(prompt.contains("## Agent definition\nUse the count tool."));
+        assert!(prompt.contains("## Project context (AGENTS.md)\nRun `cargo test`"));
+        assert!(
+            prompt.find("## Agent definition") < prompt.find("## Project context"),
+            "the author's definition comes before project context"
+        );
+        assert!(!prompt.contains("professional"), "no advice from Habitat");
+        assert!(
+            !prompt.contains("memory.save"),
+            "only tools the agent has are mentioned"
+        );
+    }
+
+    #[test]
+    fn tools_outside_the_definition_are_not_offered_or_run() {
+        let root = tempfile::tempdir().unwrap();
+        let mut runner = Runner::new(agent(root.path())).unwrap();
+        let mind = Scripted::new(vec![
+            vec![(memory::SAVE, json!({"key": "k", "value": "v"}))],
+            vec![(FINISH, json!({"summary": "done"}))],
+        ]);
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(Counter(Rc::default()))];
+        let config = AgentConfig {
+            allowed_tools: Some(vec!["count".into()]),
+            ..AgentConfig::default()
+        };
+        run(&mut runner, &mind, &spec(), &tools, &config, &mut |_| {}).unwrap();
+        let seen = mind.seen.borrow();
+        let offered: Vec<&str> = seen[0].tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(offered, ["count", "finish"]);
+        assert!(matches!(
+            &seen[1].messages[2].content[0],
+            Part::ToolResult { is_error: true, .. }
+        ));
+        assert!(
+            memory::recall(&runner.history().records().unwrap())
+                .facts
+                .is_empty()
         );
     }
 }

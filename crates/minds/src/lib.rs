@@ -42,6 +42,16 @@ pub enum Part {
         /// Tool input, as JSON.
         input: Value,
     },
+    /// The model's reasoning before it answered. Sent back on later turns so
+    /// reasoning models can continue their chain of thought after a tool call.
+    Reasoning {
+        /// Plain-text reasoning, when the provider returns it.
+        text: String,
+        /// Provider-specific reasoning blocks (OpenRouter `reasoning_details`),
+        /// passed back exactly as received.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<Value>,
+    },
     /// The result of a tool, sent back to the model.
     ToolResult {
         /// Id of the [`Part::ToolUse`] this answers.
@@ -158,10 +168,18 @@ pub struct ModelResponse {
     /// Why the model stopped, as reported by the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
+    /// The model's reasoning, when the provider returns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    /// Provider-specific reasoning blocks, kept to pass back on later turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_details: Option<Value>,
 }
 
 /// What a provider answered, before cost is applied.
 struct Parsed {
+    reasoning: Option<String>,
+    reasoning_details: Option<Value>,
     text: String,
     model: String,
     usage: Usage,
@@ -271,6 +289,7 @@ pub struct HttpMind {
     base_url: String,
     api_key: Option<String>,
     pricing: Option<Pricing>,
+    reasoning_effort: Option<String>,
     timeout: Duration,
 }
 
@@ -348,6 +367,7 @@ impl HttpMind {
             base_url: base_url.trim_end_matches('/').to_owned(),
             api_key,
             pricing,
+            reasoning_effort: None,
             timeout: Duration::from_secs(300),
         })
     }
@@ -356,6 +376,19 @@ impl HttpMind {
     pub fn with_pricing(mut self, pricing: Pricing) -> Self {
         self.pricing = Some(pricing);
         self
+    }
+
+    /// Asks the model to reason with this effort (`none`, `minimal`, `low`,
+    /// `medium`, `high`, `xhigh`, `max`). Supported by OpenRouter and
+    /// OpenAI-style providers; ignored by Anthropic for now.
+    pub fn with_reasoning_effort(mut self, effort: impl Into<String>) -> Self {
+        self.reasoning_effort = Some(effort.into());
+        self
+    }
+
+    /// True if this provider accepts a reasoning effort.
+    pub fn supports_reasoning_effort(&self) -> bool {
+        self.provider != Provider::Anthropic
     }
 
     /// The price in use, if known.
@@ -429,6 +462,7 @@ impl HttpMind {
                 let content: Vec<Value> = m
                     .content
                     .iter()
+                    .filter(|part| !matches!(part, Part::Reasoning { .. }))
                     .map(|part| match part {
                         Part::Text { text } => json!({"type": "text", "text": text}),
                         Part::ToolUse { id, name, input } => {
@@ -444,6 +478,7 @@ impl HttpMind {
                             "content": content,
                             "is_error": is_error,
                         }),
+                        Part::Reasoning { .. } => unreachable!("filtered above"),
                     })
                     .collect();
                 json!({"role": m.role, "content": content})
@@ -492,6 +527,8 @@ impl HttpMind {
             })
             .collect();
         Ok(Parsed {
+            reasoning: None,
+            reasoning_details: None,
             text,
             model: answer["model"].as_str().unwrap_or(&self.model).to_owned(),
             usage: Usage {
@@ -539,6 +576,14 @@ impl HttpMind {
             }
             if message.role == "assistant" {
                 let mut m = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }});
+                for part in &message.content {
+                    if let Part::Reasoning { text, details } = part {
+                        m["reasoning"] = json!(text);
+                        if let Some(details) = details {
+                            m["reasoning_details"] = details.clone();
+                        }
+                    }
+                }
                 if !uses.is_empty() {
                     m["tool_calls"] = json!(uses);
                 }
@@ -558,6 +603,13 @@ impl HttpMind {
                 .iter()
                 .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}}))
                 .collect();
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            if self.provider == Provider::OpenRouter {
+                body["reasoning"] = json!({"effort": effort});
+            } else {
+                body["reasoning_effort"] = json!(effort);
+            }
         }
         let mut headers: Vec<(&str, String)> = self
             .api_key
@@ -603,7 +655,18 @@ impl HttpMind {
                     .collect()
             })
             .unwrap_or_default();
+        let reasoning = message["reasoning"]
+            .as_str()
+            .or_else(|| message["reasoning_content"].as_str())
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned);
+        let reasoning_details = message
+            .get("reasoning_details")
+            .filter(|d| d.as_array().is_some_and(|a| !a.is_empty()))
+            .cloned();
         Ok(Parsed {
+            reasoning,
+            reasoning_details,
             text,
             model: answer["model"].as_str().unwrap_or(&self.model).to_owned(),
             usage: Usage {
@@ -638,6 +701,8 @@ impl Mind for HttpMind {
                 .or_else(|| self.pricing.map(|p| p.cost(parsed.usage))),
             tool_calls: parsed.tool_calls,
             stop_reason: parsed.stop_reason,
+            reasoning: parsed.reasoning,
+            reasoning_details: parsed.reasoning_details,
         })
     }
 }
@@ -968,5 +1033,56 @@ mod tests {
         );
         assert_eq!(body["messages"][3]["tool_call_id"], "t1");
         assert_eq!(body["tools"][0]["type"], "function");
+    }
+
+    #[test]
+    fn openrouter_reasoning_is_requested_kept_and_sent_back() {
+        let details = json!([{"type": "reasoning.text", "text": "Check the page first."}]);
+        let (url, server) = fake_server(
+            200,
+            json!({
+                "model": "deepseek",
+                "choices": [{"message": {
+                    "role": "assistant", "content": "",
+                    "reasoning": "Check the page first.",
+                    "reasoning_details": details,
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "web.fetch", "arguments": "{}"}}]
+                }}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.0001}
+            }),
+        );
+        let mind = HttpMind::from_spec_with("openrouter/deepseek/flash", |name| match name {
+            "OPENROUTER_API_KEY" => Some("k".into()),
+            "OPENROUTER_BASE_URL" => Some(url.clone()),
+            _ => None,
+        })
+        .unwrap()
+        .with_reasoning_effort("medium");
+        let mut request = tool_request();
+        request.messages[1].content.insert(
+            0,
+            Part::Reasoning {
+                text: "Earlier thought.".into(),
+                details: Some(json!([{"type": "reasoning.text", "text": "Earlier thought."}])),
+            },
+        );
+        let answer = mind.complete(&request).unwrap();
+        assert_eq!(answer.reasoning.as_deref(), Some("Check the page first."));
+        assert_eq!(answer.reasoning_details, Some(details));
+
+        let sent = server.join().unwrap();
+        let body: Value = serde_json::from_str(
+            sent.split_once("\n{")
+                .map(|(_, b)| format!("{{{b}"))
+                .unwrap()
+                .as_str(),
+        )
+        .unwrap();
+        assert_eq!(body["reasoning"]["effort"], "medium");
+        assert_eq!(body["messages"][2]["reasoning"], "Earlier thought.");
+        assert_eq!(
+            body["messages"][2]["reasoning_details"][0]["text"],
+            "Earlier thought."
+        );
     }
 }

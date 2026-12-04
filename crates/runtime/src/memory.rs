@@ -128,6 +128,9 @@ pub fn estimate_tokens(messages: &[Message]) -> u64 {
             Part::Text { text } => text.len(),
             Part::ToolUse { name, input, .. } => name.len() + input.to_string().len(),
             Part::ToolResult { content, .. } => content.len(),
+            Part::Reasoning { text, details } => {
+                text.len() + details.as_ref().map_or(0, |d| d.to_string().len())
+            }
         })
         .sum::<usize>();
     (chars / 4) as u64
@@ -164,6 +167,8 @@ pub fn compact_request(
             let line = match part {
                 Part::Text { text } => format!("[{}] {}", message.role, text),
                 Part::ToolUse { name, input, .. } => format!("[tool call] {name} {input}"),
+                // Reasoning is how the agent thought, not what it found.
+                Part::Reasoning { .. } => continue,
                 Part::ToolResult {
                     content, is_error, ..
                 } => {

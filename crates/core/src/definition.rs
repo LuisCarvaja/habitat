@@ -1,0 +1,326 @@
+//! Agent definition files.
+//!
+//! An agent can be defined in one Markdown file: an optional YAML frontmatter
+//! with the settings Habitat enforces, and a body with the author's prompt.
+//! A plain `AGENTS.md` (no frontmatter) is a valid definition too: its whole
+//! text is the prompt.
+//!
+//! ```markdown
+//! ---
+//! name: news
+//! mind: openrouter/deepseek/deepseek-v4.1-flash-1017
+//! goal: Summarize today's top 5 stories on Hacker News
+//! done_when: report.md has a real summary of each story
+//! budget_usd: 1
+//! tools: [web.fetch, file.write]
+//! ---
+//! # Role
+//! You are a tech news analyst...
+//! ```
+//!
+//! The frontmatter supports the subset of YAML these files need: `key: value`
+//! pairs, quoted or plain strings, numbers, inline lists (`[a, b]`), block
+//! lists (`- a`), block text (`|` and `>`) and `#` comments.
+//!
+//! See `docs/architecture/agent-definition.md`.
+
+use crate::CoreError;
+use std::collections::BTreeMap;
+
+/// Settings and prompt read from a definition file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentDefinition {
+    /// Agent name.
+    pub name: Option<String>,
+    /// One-line description, for people browsing agents.
+    pub description: Option<String>,
+    /// Default mind, `provider/model`.
+    pub mind: Option<String>,
+    /// What the agent is for.
+    pub goal: Option<String>,
+    /// How its owner checks that the goal is met.
+    pub done_when: Option<String>,
+    /// Budget in US dollars.
+    pub budget_usd: Option<f64>,
+    /// Lifetime in days.
+    pub ttl_days: Option<u32>,
+    /// Tools the agent may use. `None` means all built-in tools.
+    pub tools: Option<Vec<String>>,
+    /// Domains `web.fetch` may reach. `None` means any.
+    pub allow_domains: Option<Vec<String>>,
+    /// Reasoning effort for the mind.
+    pub reasoning: Option<String>,
+    /// Summarize older steps past this many tokens.
+    pub compact_at: Option<u64>,
+    /// Step limit per run.
+    pub max_steps: Option<u64>,
+    /// The author's prompt: everything after the frontmatter.
+    pub body: String,
+}
+
+/// Keys a definition may set.
+pub const KEYS: &[&str] = &[
+    "name",
+    "description",
+    "mind",
+    "goal",
+    "done_when",
+    "budget_usd",
+    "ttl_days",
+    "tools",
+    "allow_domains",
+    "reasoning",
+    "compact_at",
+    "max_steps",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+enum Value {
+    Text(String),
+    List(Vec<String>),
+}
+
+impl AgentDefinition {
+    /// Parses a definition. Text without a frontmatter is all body.
+    pub fn parse(text: &str) -> Result<Self, CoreError> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let (front, body) = split(text);
+        let mut def = AgentDefinition {
+            body: body.trim().to_owned(),
+            ..Self::default()
+        };
+        let Some(front) = front else {
+            return Ok(def);
+        };
+        for (key, value) in parse_frontmatter(front)? {
+            let bad = |what: &str| CoreError::Corrupt(format!("frontmatter `{key}`: {what}"));
+            let text = || match &value {
+                Value::Text(t) => Ok(t.clone()),
+                Value::List(_) => Err(bad("expected a value, not a list")),
+            };
+            let list = || -> Result<Vec<String>, CoreError> {
+                Ok(match &value {
+                    Value::List(items) => items.clone(),
+                    Value::Text(t) if t.is_empty() => Vec::new(),
+                    Value::Text(t) => vec![t.clone()],
+                })
+            };
+            match key.as_str() {
+                "name" => def.name = Some(text()?),
+                "description" => def.description = Some(text()?),
+                "mind" => def.mind = Some(text()?),
+                "goal" => def.goal = Some(text()?),
+                "done_when" | "done" => def.done_when = Some(text()?),
+                "budget_usd" | "budget" => {
+                    def.budget_usd = Some(
+                        text()?
+                            .trim_start_matches('$')
+                            .parse()
+                            .map_err(|_| bad("expected a number of dollars"))?,
+                    )
+                }
+                "ttl_days" => {
+                    def.ttl_days = Some(text()?.parse().map_err(|_| bad("expected days"))?)
+                }
+                "tools" => def.tools = Some(list()?),
+                "allow_domains" => def.allow_domains = Some(list()?),
+                "reasoning" => def.reasoning = Some(text()?),
+                "compact_at" => {
+                    def.compact_at = Some(text()?.parse().map_err(|_| bad("expected tokens"))?)
+                }
+                "max_steps" => {
+                    def.max_steps = Some(text()?.parse().map_err(|_| bad("expected steps"))?)
+                }
+                other => {
+                    return Err(CoreError::Corrupt(format!(
+                        "unknown frontmatter key `{other}`; known keys: {}",
+                        KEYS.join(", ")
+                    )));
+                }
+            }
+        }
+        Ok(def)
+    }
+}
+
+/// Splits `---` frontmatter from the body.
+fn split(text: &str) -> (Option<&str>, &str) {
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
+        return (None, text);
+    };
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end() == "---" {
+            return (Some(&rest[..offset]), &rest[offset + line.len()..]);
+        }
+        offset += line.len();
+    }
+    (None, text)
+}
+
+fn parse_frontmatter(front: &str) -> Result<BTreeMap<String, Value>, CoreError> {
+    let mut out = BTreeMap::new();
+    let lines: Vec<&str> = front.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = strip_comment(lines[i]);
+        i += 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with(char::is_whitespace) {
+            return Err(CoreError::Corrupt(format!(
+                "frontmatter: unexpected indented line `{}`",
+                line.trim()
+            )));
+        }
+        let (key, raw) = line.split_once(':').ok_or_else(|| {
+            CoreError::Corrupt(format!("frontmatter: expected `key: value`, got `{line}`"))
+        })?;
+        let key = key.trim().to_owned();
+        let raw = raw.trim();
+        let value = if raw == "|" || raw == ">" {
+            let mut block = Vec::new();
+            while i < lines.len()
+                && (lines[i].starts_with(char::is_whitespace) || lines[i].is_empty())
+            {
+                block.push(lines[i].trim());
+                i += 1;
+            }
+            let joiner = if raw == "|" { "\n" } else { " " };
+            Value::Text(block.join(joiner).trim().to_owned())
+        } else if raw.is_empty() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                let item = strip_comment(lines[i]);
+                let trimmed = item.trim_start();
+                if let Some(rest) = trimmed
+                    .strip_prefix("- ")
+                    .or_else(|| (trimmed == "-").then_some(""))
+                {
+                    items.push(unquote(rest.trim()));
+                    i += 1;
+                } else if item.trim().is_empty() {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if items.is_empty() {
+                Value::Text(String::new())
+            } else {
+                Value::List(items)
+            }
+        } else if let Some(inner) = raw.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            Value::List(
+                inner
+                    .split(',')
+                    .map(|s| unquote(s.trim()))
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+            )
+        } else {
+            Value::Text(unquote(raw))
+        };
+        if out.insert(key.clone(), value).is_some() {
+            return Err(CoreError::Corrupt(format!(
+                "frontmatter: `{key}` is set twice"
+            )));
+        }
+    }
+    Ok(out)
+}
+
+/// Removes a `#` comment, unless it is inside quotes.
+fn strip_comment(line: &str) -> &str {
+    let mut quote = None;
+    for (i, c) in line.char_indices() {
+        match (c, quote) {
+            ('"' | '\'', None) => quote = Some(c),
+            (q, Some(open)) if q == open => quote = None,
+            ('#', None) if i == 0 || line[..i].ends_with(char::is_whitespace) => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn unquote(value: &str) -> String {
+    for q in ['"', '\''] {
+        if let Some(inner) = value.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
+            return inner.to_owned();
+        }
+    }
+    value.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = "---\n\
+        name: news # a comment\n\
+        mind: openrouter/deepseek/deepseek-v4.1-flash-1017\n\
+        goal: \"Summarize today's top 5 stories: Hacker News\"\n\
+        done_when: >\n  report.md has a real summary\n  of each story\n\
+        budget_usd: $1.50\n\
+        ttl_days: 7\n\
+        tools: [web.fetch, \"file.write\"]\n\
+        allow_domains:\n  - news.ycombinator.com\n  - '*'\n\
+        reasoning: medium\n\
+        ---\n\
+        # Role\nYou are a tech news analyst.\n";
+
+    #[test]
+    fn a_full_definition_is_parsed() {
+        let def = AgentDefinition::parse(FULL).unwrap();
+        assert_eq!(def.name.as_deref(), Some("news"));
+        assert_eq!(
+            def.goal.as_deref(),
+            Some("Summarize today's top 5 stories: Hacker News")
+        );
+        assert_eq!(
+            def.done_when.as_deref(),
+            Some("report.md has a real summary of each story")
+        );
+        assert_eq!(def.budget_usd, Some(1.5));
+        assert_eq!(def.ttl_days, Some(7));
+        assert_eq!(
+            def.tools,
+            Some(vec!["web.fetch".into(), "file.write".into()])
+        );
+        assert_eq!(
+            def.allow_domains,
+            Some(vec!["news.ycombinator.com".into(), "*".into()])
+        );
+        assert_eq!(def.reasoning.as_deref(), Some("medium"));
+        assert_eq!(def.body, "# Role\nYou are a tech news analyst.");
+    }
+
+    #[test]
+    fn a_plain_agents_md_is_all_body() {
+        let text = "# AGENTS.md\n\n---\nNot frontmatter: it is not at the top.\n";
+        let def = AgentDefinition::parse(text).unwrap();
+        assert_eq!(def.goal, None);
+        assert_eq!(def.body, text.trim());
+        let windows = AgentDefinition::parse("\u{feff}---\r\ngoal: g\r\n---\r\nbody\r\n").unwrap();
+        assert_eq!(windows.goal.as_deref(), Some("g"));
+        assert_eq!(windows.body, "body");
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        for (text, expected) in [
+            ("---\ngaol: typo\n---\n", "unknown frontmatter key `gaol`"),
+            ("---\nbudget_usd: lots\n---\n", "expected a number"),
+            ("---\ngoal: a\ngoal: b\n---\n", "set twice"),
+            ("---\njust text\n---\n", "expected `key: value`"),
+        ] {
+            let err = AgentDefinition::parse(text).unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+}

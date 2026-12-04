@@ -1,0 +1,111 @@
+# Agent definition
+
+Habitat runs agents; it does not write them. An agent is defined by its
+author in one Markdown file: a frontmatter with the settings Habitat
+enforces, and a body with the author's prompt, used verbatim.
+Code: [`crates/core/src/definition.rs`](../../crates/core/src/definition.rs).
+Decision: [0007: Agents are defined by their authors](../decisions/0007-agent-definition.md).
+
+## The file
+
+```markdown
+---
+name: news
+description: Daily tech news digest
+mind: openrouter/deepseek/deepseek-v4.1-flash-1017
+goal: Summarize today's top 5 stories on https://news.ycombinator.com
+done_when: report.md has, for each story, title, link, a 3-5 sentence summary and the main discussion points
+budget_usd: 1
+ttl_days: 30
+tools: [web.fetch, file.write, file.read]
+allow_domains: ["*"]
+reasoning: medium
+---
+# Role
+You are a tech news analyst writing for busy engineers.
+
+# Definition of done
+- Each summary is based on the article itself, not its title.
+```
+
+```powershell
+habitat create --from news.md
+habitat run news
+```
+
+### Frontmatter
+
+All keys are optional in the file, but an agent needs a name, a goal and a
+done condition, from the file or from flags. Flags win over the file.
+
+| Key | Meaning | Default | Can change later |
+| --- | --- | --- | --- |
+| `name` | Agent name (`a-z`, `0-9`, `-`, `_`) | from the command | no |
+| `description` | One line shown by `status` | none | yes |
+| `mind` | `provider/model` | none | yes |
+| `goal` | What the agent is for | required | no |
+| `done_when` | How its owner checks the goal is met | required | no |
+| `budget_usd` | Total spend on models | 10 | no |
+| `ttl_days` | Lifetime | 30 | no |
+| `tools` | Tools it may use; `finish` is always allowed | all | yes |
+| `allow_domains` | Domains `web.fetch` may reach; `"*"` for any | any | yes |
+| `reasoning` | `none` to `max` | provider default | yes |
+| `compact_at` | Tokens before older steps are summarized | 24000 | yes |
+| `max_steps` | Step limit per run | 60 | yes |
+
+The parser supports the YAML these files need: `key: value`, quoted strings,
+numbers, `[a, b]` and `- a` lists, `|` and `>` blocks, and `#` comments.
+Unknown keys are an error, so a typo does not go unnoticed.
+
+Goal, done condition, budget and lifetime are fixed at birth: a bounded agent
+must not move its own finish line. To change them, create a new agent.
+
+### Body
+
+Everything after the frontmatter is the author's prompt. Habitat adds it to
+the system prompt under "Agent definition" without changing it. Put the
+agent's role, context, method, definition of done, examples and output
+format here.
+
+A file without frontmatter is all body, so a plain `AGENTS.md` can define an
+agent; pass the name, goal and done condition as flags.
+
+## Updating
+
+```powershell
+habitat set news --from news.md
+```
+
+The full file is recorded in the log as a new `instructions` record, with its
+digest in the manifest, so the history shows which definition the agent had
+at every step. Changes apply to new steps only.
+
+## The system prompt
+
+Habitat's part of the prompt is short and neutral. It states facts about the
+runtime and gives no advice about the work:
+
+1. The agent's name and today's date (UTC).
+2. Goal and done condition.
+3. Runtime: steps are recorded and resumed, the workspace, the budget and
+   what is left, that old steps may be summarized (and that saved facts stay,
+   if the agent has `memory.save`), and that `finish` ends its life.
+4. Its tools, as allowed by the definition.
+5. **Agent definition**: the body, verbatim.
+6. **Project context (AGENTS.md)**: see below.
+7. **What you remember**: its saved facts.
+
+## AGENTS.md
+
+[AGENTS.md](https://agents.md) is the open format many coding agents read for
+project context. If the agent's workspace has an `AGENTS.md`, Habitat loads
+it on every run under "Project context (AGENTS.md)", after the agent's own
+definition. It is read fresh each run, so it can change between runs.
+
+## Not built yet
+
+- Nested `AGENTS.md` files in subfolders (the closest one wins).
+- A workspace that is a folder of your own project instead of the agent's
+  private folder.
+- Definitions that pin a mind per purpose (for example a cheaper mind for
+  summaries).
