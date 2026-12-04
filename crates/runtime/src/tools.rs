@@ -10,7 +10,11 @@
 //! | `file.read` | Read | Read a file from the agent's workspace |
 //! | `file.write` | External | Write a file in the agent's workspace |
 //! | `finish` | Read | Declare the goal met (handled by the agent loop) |
+//!
+//! Tools that reach the owner's computer (`shell`, `browser.open`) are in
+//! [`crate::host_tools`].
 
+use crate::host_tools::HostAccess;
 use crate::{Effect, StepContext};
 use habitat_broker::EgressPolicy;
 use habitat_minds::ToolSpec;
@@ -41,13 +45,25 @@ pub trait Tool {
 
 /// The built-in tools, working in `workspace`.
 pub fn builtin(workspace: &Path, egress: Option<EgressPolicy>) -> Vec<Box<dyn Tool>> {
+    builtin_with(workspace, egress, None)
+}
+
+/// The built-in tools; with `host`, file tools also reach folders the owner
+/// granted on this machine.
+pub fn builtin_with(
+    workspace: &Path,
+    egress: Option<EgressPolicy>,
+    host: Option<HostAccess>,
+) -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(WebFetch { egress }),
         Box::new(FileRead {
             workspace: workspace.to_owned(),
+            host: host.clone(),
         }),
         Box::new(FileWrite {
             workspace: workspace.to_owned(),
+            host,
         }),
     ]
 }
@@ -167,14 +183,17 @@ impl Tool for WebFetch {
 pub struct FileRead {
     /// The agent's workspace.
     pub workspace: PathBuf,
+    /// Grants for absolute paths outside it, on the host.
+    pub host: Option<HostAccess>,
 }
 
 impl Tool for FileRead {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "file.read".into(),
-            description:
-                "Read a text file from your workspace. Paths are relative to the workspace.".into(),
+            description: "Read a text file. Paths are relative to your workspace, or absolute \
+                 inside a folder the owner granted you."
+                .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {"path": {"type": "string"}},
@@ -189,7 +208,7 @@ impl Tool for FileRead {
 
     fn call(&self, _: &StepContext, input: &Value) -> Result<Value, String> {
         let rel = input["path"].as_str().ok_or("`path` is required")?;
-        let path = inside(&self.workspace, rel)?;
+        let path = place(&self.workspace, self.host.as_ref(), rel, false)?;
         let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {rel}: {e}"))?;
         let (content, truncated) = cut(&text, MAX_CONTENT_CHARS);
         Ok(json!({"path": rel, "content": content, "truncated": truncated}))
@@ -200,15 +219,19 @@ impl Tool for FileRead {
 pub struct FileWrite {
     /// The agent's workspace.
     pub workspace: PathBuf,
+    /// Grants for absolute paths outside it, on the host.
+    pub host: Option<HostAccess>,
 }
 
 impl Tool for FileWrite {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "file.write".into(),
-            description: "Write a text file in your workspace, replacing it if it exists. \
-                          Paths are relative to the workspace."
-                .into(),
+            description: format!(
+                "Write a text file, replacing it if it exists. Paths are relative to your \
+                 workspace, or absolute inside a folder the owner granted you for writing.{}",
+                granted_folders(self.host.as_ref())
+            ),
             input_schema: json!({
                 "type": "object",
                 "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
@@ -226,12 +249,44 @@ impl Tool for FileWrite {
     fn call(&self, _: &StepContext, input: &Value) -> Result<Value, String> {
         let rel = input["path"].as_str().ok_or("`path` is required")?;
         let content = input["content"].as_str().ok_or("`content` is required")?;
-        let path = inside(&self.workspace, rel)?;
+        let path = place(&self.workspace, self.host.as_ref(), rel, true)?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         fs::write(&path, content).map_err(|e| format!("cannot write {rel}: {e}"))?;
         Ok(json!({"path": rel, "bytes": content.len()}))
+    }
+}
+
+/// " Granted folders: ..." for tool descriptions, or nothing.
+fn granted_folders(host: Option<&HostAccess>) -> String {
+    let folders = host.map(HostAccess::folders).unwrap_or_default();
+    if folders.is_empty() {
+        String::new()
+    } else {
+        format!(" Granted folders: {}.", folders.join("; "))
+    }
+}
+
+/// Where a file tool may act: inside the workspace, or at an absolute path
+/// the owner granted (re-checked on every call).
+fn place(
+    workspace: &Path,
+    host: Option<&HostAccess>,
+    path: &str,
+    write: bool,
+) -> Result<PathBuf, String> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return inside(workspace, path);
+    }
+    match host {
+        Some(access) if access.allows_path(p, write) => Ok(p.to_owned()),
+        Some(_) => Err(format!(
+            "not allowed: `{path}` is outside your workspace and not in a folder granted for {}",
+            if write { "writing" } else { "reading" }
+        )),
+        None => inside(workspace, path),
     }
 }
 
@@ -250,7 +305,7 @@ fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(root.join(rel_path))
 }
 
-fn host_of(url: &str) -> Option<String> {
+pub(crate) fn host_of(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
@@ -259,7 +314,7 @@ fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-fn cut(text: &str, max: usize) -> (String, bool) {
+pub(crate) fn cut(text: &str, max: usize) -> (String, bool) {
     if text.chars().count() > max {
         (text.chars().take(max).collect(), true)
     } else {
@@ -407,9 +462,11 @@ mod tests {
     fn files_stay_inside_the_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let write = FileWrite {
+            host: None,
             workspace: dir.path().into(),
         };
         let read = FileRead {
+            host: None,
             workspace: dir.path().into(),
         };
         write

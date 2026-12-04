@@ -873,6 +873,7 @@ dependencies = [
 name = "habitat-runtime"
 version = "0.0.1"
 dependencies = [
+ "habitat-bodies",
  "habitat-broker",
  "habitat-core",
  "habitat-minds",

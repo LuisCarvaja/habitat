@@ -152,7 +152,7 @@ pub fn system_prompt(
          ## Runtime\n\
          - Every answer and every tool call is a recorded step. If your machine stops, you \
          continue from your last step.\n\
-         - Your workspace is a private folder. File paths are relative to it.\n\
+         - Your workspace is a private folder. File paths are relative to it unless a tool says otherwise.\n\
          - Budget for model use: ${budget_usd:.2}, ${budget_left_usd:.2} left.\n\
          - Older steps may be replaced by a summary to save space.{memory}\n\
          - Call `finish` once the goal is met. The run ends and you are retired.\n\n\

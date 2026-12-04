@@ -58,9 +58,37 @@ habitat status pa                # Grants: browser, read:..., shell, write:...
   `docs/../secrets` does not pass as `docs`. `write` includes `read`.
 - Granting warns that pages and files the agent reads can try to steer it:
   grant only what the task needs.
-- Tools check grants before acting (next step). Irreversible actions, such as
-  sending an email or deleting files, will also ask for confirmation unless
-  the owner allows them explicitly.
+- Tools check grants on **every call**, reading `grants.json` again, so
+  `habitat revoke` stops an agent at its next action, even mid-run.
+
+### Tools on the host
+
+| Tool | Grant | What it does |
+| --- | --- | --- |
+| `shell` | `shell` | Runs a command line (`cmd /C` on Windows, `sh -c` elsewhere) in the workspace, as the owner. 120 s by default, 600 s at most; returns exit code, stdout and stderr |
+| `browser.open` | `browser` | Opens an http(s) page in the owner's default browser. Respects the agent's domain list. Does not read the page back |
+| `file.read` | `read:DIR` or `write:DIR` | Also accepts absolute paths inside granted folders |
+| `file.write` | `write:DIR` | Also accepts absolute paths inside folders granted for writing |
+
+A tool appears to the model only if its grant is held when the run starts,
+and the definition's `tools:` list can narrow them further. File tool
+descriptions name the granted folders, so the agent knows where it may look.
+
+`shell` is an external effect: if the body dies after a command started and
+before its result was recorded, the resumed step does **not** run it again.
+The agent is told it may or may not have run and must check first.
+
+Not yet:
+
+- **Driving the browser** (click, type, read the page with the owner's
+  sessions). Chrome no longer allows remote debugging on the owner's default
+  profile, so this needs either a browser extension or a separate Habitat
+  profile the owner signs into once. A decision is pending.
+- **Confirmation of irreversible actions** (sending, deleting, paying). A
+  shell command cannot be classified reliably, so confirmation will come
+  with tools that know what they do (email, browser actions), as an approval
+  the owner answers before the step runs.
+- Killing a command's whole process tree on timeout.
 
 ## VM backends
 
@@ -90,6 +118,7 @@ broker outside the VM, and the VM thrown away after use.
 | `Body` interface, host body with `exec` | Done |
 | Backend detection, `habitat bodies` | Done |
 | Grants for the host body, recorded in the log | Done |
-| `shell` and `browser` tools on `Body`, checking grants | Next |
+| `shell` and `browser.open` on `Body`, checking grants on every call | Done |
+| Driving the browser; approvals for irreversible actions | Next, needs a decision |
 | VM body: QEMU + WHPX, libkrun | Planned |
 | Killing a program's whole process tree on timeout | Planned (today only the program itself) |

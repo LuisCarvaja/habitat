@@ -962,7 +962,16 @@ fn run_agent(
     let egress = (!domains.is_empty() && !domains.iter().any(|d| d == "*"))
         .then(|| EgressPolicy::allow(domains));
     let allowed_tools = definition.tools.clone();
-    let tools: Vec<_> = tools::builtin(&workspace, egress)
+    // On the host, the agent reaches beyond its workspace only with grants.
+    let access = habitat_runtime::host_tools::HostAccess {
+        agent_id: history.manifest()?.agent_id.0,
+        grants_path: grants_path(root),
+    };
+    let body: std::sync::Arc<dyn habitat_bodies::Body + Send + Sync> =
+        std::sync::Arc::new(habitat_bodies::HostBody::new(&workspace));
+    let mut available = tools::builtin_with(&workspace, egress.clone(), Some(access.clone()));
+    available.extend(habitat_runtime::host_tools::granted(body, &access, egress));
+    let tools: Vec<_> = available
         .into_iter()
         .filter(|t| {
             allowed_tools
