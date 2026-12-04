@@ -1113,7 +1113,8 @@ mod tests {
     #[test]
     fn lifecycle_commands_work_end_to_end() {
         let root = tempfile::tempdir().unwrap();
-        let ok = |command: Command| execute(command, root.path()).unwrap();
+        let code = |command: Command| execute(command, root.path()).unwrap();
+        let ok = |command: Command| assert_eq!(code(command), ExitCode::SUCCESS);
         ok(Command::Create {
             name: Some("life".into()),
             from: None,
@@ -1123,28 +1124,22 @@ mod tests {
             ttl_days: None,
             mind: None,
         });
-        assert_eq!(
-            ok(Command::Sleep {
-                name: "life".into(),
-                until: "1w".into(),
-                reason: Some("waiting".into()),
-            }),
-            ExitCode::SUCCESS
-        );
+        ok(Command::Sleep {
+            name: "life".into(),
+            until: "1w".into(),
+            reason: Some("waiting".into()),
+        });
         let manifest = History::open(root.path(), "life")
             .unwrap()
             .manifest()
             .unwrap();
         assert_eq!(manifest.state, LifecycleState::Sleeping);
         assert!(manifest.wake_at.is_some());
+        ok(Command::Wake {
+            name: "life".into(),
+        });
         assert_eq!(
-            ok(Command::Wake {
-                name: "life".into()
-            }),
-            ExitCode::SUCCESS
-        );
-        assert_eq!(
-            ok(Command::Wake {
+            code(Command::Wake {
                 name: "life".into()
             }),
             ExitCode::from(2),
