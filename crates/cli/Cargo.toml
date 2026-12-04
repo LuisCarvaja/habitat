@@ -19,6 +19,7 @@ path = "src/main.rs"
 habitat-core.workspace = true
 habitat-runtime.workspace = true
 habitat-minds.workspace = true
+habitat-broker.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 

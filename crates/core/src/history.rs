@@ -45,6 +45,12 @@ pub struct Manifest {
     /// Secrets the agent may use, by reference only.
     #[serde(default)]
     pub secrets: Vec<SecretRef>,
+    /// Default mind, for example `openrouter/<vendor>/<model>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mind: Option<String>,
+    /// Digest of the current instructions; the text is in the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions_digest: Option<String>,
 }
 
 /// One line of the log: an entry plus its sequence number and timestamp.
@@ -88,6 +94,8 @@ impl History {
             state: LifecycleState::Born,
             created_at: now(),
             secrets: Vec::new(),
+            mind: None,
+            instructions_digest: None,
         };
         write_manifest(&dir, &manifest)?;
 
@@ -171,6 +179,42 @@ impl History {
         write_manifest(&self.dir, &manifest)
     }
 
+    /// Sets or replaces the instructions: records the full text in the log,
+    /// then updates the manifest with its digest.
+    pub fn set_instructions(&mut self, text: &str) -> Result<String, CoreError> {
+        let digest = sha256_hex(text.as_bytes());
+        self.append(LogEntry::Instructions {
+            digest: digest.clone(),
+            text: text.to_owned(),
+        })?;
+        let mut manifest = self.manifest()?;
+        manifest.instructions_digest = Some(digest.clone());
+        write_manifest(&self.dir, &manifest)?;
+        Ok(digest)
+    }
+
+    /// The current instructions, if any were set.
+    pub fn instructions(&self) -> Result<Option<String>, CoreError> {
+        Ok(self
+            .records()?
+            .into_iter()
+            .rev()
+            .find_map(|r| match r.entry {
+                LogEntry::Instructions { text, .. } => Some(text),
+                _ => None,
+            }))
+    }
+
+    /// Sets or changes the default mind.
+    pub fn set_mind(&mut self, mind: &str) -> Result<(), CoreError> {
+        self.append(LogEntry::Mind {
+            mind: mind.to_owned(),
+        })?;
+        let mut manifest = self.manifest()?;
+        manifest.mind = Some(mind.to_owned());
+        write_manifest(&self.dir, &manifest)
+    }
+
     /// Reads all records of the log, in order.
     ///
     /// A final line that cannot be parsed is treated as a write interrupted by
@@ -235,6 +279,14 @@ fn now() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_else(|_| String::from("1970-01-01T00:00:00Z"))
+}
+
+/// SHA-256 of `bytes`, as `sha256:<hex>`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(bytes);
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
 }
 
 #[cfg(test)]
@@ -346,5 +398,32 @@ mod tests {
         History::create(root.path(), "zeta", goal(), limits()).unwrap();
         History::create(root.path(), "alpha", goal(), limits()).unwrap();
         assert_eq!(History::list(root.path()).unwrap(), vec!["alpha", "zeta"]);
+    }
+
+    #[test]
+    fn instructions_and_mind_are_versioned_in_the_log() {
+        let root = tempfile::tempdir().unwrap();
+        let mut history = History::create(root.path(), "a", goal(), limits()).unwrap();
+        assert_eq!(history.instructions().unwrap(), None);
+        let first = history.set_instructions("Be brief.").unwrap();
+        let second = history.set_instructions("Be thorough.").unwrap();
+        assert_ne!(first, second);
+        history.set_mind("ollama/qwen3").unwrap();
+
+        let history = History::open(root.path(), "a").unwrap();
+        assert_eq!(
+            history.instructions().unwrap().as_deref(),
+            Some("Be thorough.")
+        );
+        let manifest = history.manifest().unwrap();
+        assert_eq!(manifest.instructions_digest, Some(second));
+        assert_eq!(manifest.mind.as_deref(), Some("ollama/qwen3"));
+        let kinds = history
+            .records()
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r.entry, LogEntry::Instructions { .. }))
+            .count();
+        assert_eq!(kinds, 2, "both versions stay in the log");
     }
 }

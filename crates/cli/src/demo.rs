@@ -236,6 +236,7 @@ fn summary_request(prices: &[Value]) -> ModelRequest {
             "Weekly prices for the same part from four suppliers:\n{}\n\nIn two sentences, say which supplier is cheapest and how much more the most expensive one costs.",
             lines.join("\n")
         ))],
+        tools: Vec::new(),
         max_tokens: 200,
     }
 }

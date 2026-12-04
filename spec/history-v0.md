@@ -78,6 +78,8 @@ and usable after the model that wrote it no longer exists.
   "state": "working",
   "created_at": "2026-12-03T05:20:00Z",
   "secrets": ["secret://email/smtp", "secret://suppliers/portal-session"],
+  "mind": "openrouter/<vendor>/<model>",
+  "instructions_digest": "sha256:2be53e24...",
   "permissions": { "egress_allow": ["supplier-a.com", "supplier-b.com"] }
 }
 ```
@@ -87,6 +89,8 @@ Rules:
 - `goal.done_when` is required. An agent without a done condition is invalid.
 - `secrets` lists **references only**. A value must never appear anywhere in the history.
 - `state` is one of `born`, `working`, `sleeping`, `moving`, `retired`.
+- `mind` (optional) is the default mind. `instructions_digest` (optional) is the
+  digest of the current instructions; their text lives in the log.
 
 ## 5. Log
 
@@ -104,6 +108,8 @@ Each line has a `kind` field. v0 kinds:
 | `tool_call` | After a tool returns | `step`, `tool`, `idempotency_key`, `result` |
 | `moved` | After a successful move | `from_body`, `to_body` |
 | `state` | When the lifecycle state changes | `state` |
+| `instructions` | When instructions are set or replaced | `digest`, `text` |
+| `mind` | When the default mind is set or changed | `mind` |
 
 Every entry also carries `seq` (a strictly increasing integer) and `at` (an
 RFC 3339 timestamp). Example:

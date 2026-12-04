@@ -102,6 +102,11 @@ pub enum LogEntry {
     Moved { from_body: String, to_body: String },
     /// The lifecycle state changed.
     State { state: LifecycleState },
+    /// The agent's instructions were set or replaced. The full text is kept
+    /// in the log, so the history alone says what the agent was told and when.
+    Instructions { digest: String, text: String },
+    /// The agent's default mind was set or changed.
+    Mind { mind: String },
 }
 
 /// Errors from core types.

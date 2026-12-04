@@ -1,12 +1,16 @@
 //! `habitat`: command-line interface for Habitat AI.
 //!
-//! Pre-alpha. `create`, `list`, `status` and `log` work on a local history;
-//! `run --demo` runs a simulated agent that can be crashed and resumed;
+//! Pre-alpha. `create`, `set`, `list`, `status` and `log` work on a local
+//! history; `run` runs the agent loop with a real mind and built-in tools;
+//! `run --demo` runs a scripted agent that can be crashed and resumed;
 //! `move`, `sleep` and `retire` are declared but not implemented yet.
 
 mod demo;
 
+use habitat_broker::EgressPolicy;
 use habitat_minds::{HttpMind, Mind, Pricing};
+use habitat_runtime::agent::{self, AgentConfig, AgentEnd, AgentEvent, AgentSpec};
+use habitat_runtime::{Outcome, tools};
 
 use clap::{Parser, Subcommand};
 use habitat_core::history::{History, Record};
@@ -48,6 +52,23 @@ enum Command {
         /// Maximum lifetime in days.
         #[arg(long, default_value_t = 30)]
         ttl_days: u32,
+        /// Default mind, for example `openrouter/<vendor>/<model>`.
+        #[arg(long)]
+        mind: Option<String>,
+        /// A text or Markdown file with instructions for the agent. Its text is kept in the history.
+        #[arg(long, value_name = "FILE")]
+        instructions: Option<PathBuf>,
+    },
+    /// Change an agent's default mind or instructions. Every change is kept in the log.
+    Set {
+        /// Name of the agent.
+        name: String,
+        /// New default mind.
+        #[arg(long)]
+        mind: Option<String>,
+        /// A file with the new instructions.
+        #[arg(long, value_name = "FILE")]
+        instructions: Option<PathBuf>,
     },
     /// List agents.
     List,
@@ -71,11 +92,18 @@ enum Command {
         /// Body to run in, for example `local` or an SSH host.
         #[arg(long, default_value = "local")]
         body: String,
-        /// Model to think with: `anthropic/<model>`, `openai/<model>`,
+        /// Model to think with, for this run: `anthropic/<model>`, `openai/<model>`,
         /// `openrouter/<vendor>/<model>`, `fireworks/<model>` or `ollama/<model>`.
-        /// With --demo, it writes the summary in step 5 instead of the simulated one.
+        /// Defaults to the agent's own mind. With --demo, it writes the summary in step 5.
         #[arg(long)]
         mind: Option<String>,
+        /// Stop after this step number, counting steps already in the log.
+        #[arg(long, default_value_t = 60, value_name = "STEP")]
+        max_steps: u64,
+        /// Only let `web.fetch` reach this domain and its subdomains. Repeat for more.
+        /// Without it, any domain is allowed.
+        #[arg(long = "allow-domain", value_name = "DOMAIN")]
+        allow_domains: Vec<String>,
         /// Price of the mind's input, in US dollars per million tokens. Used for the budget.
         #[arg(long, value_name = "USD", requires = "price_out")]
         price_in: Option<f64>,
@@ -144,7 +172,14 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             done,
             budget,
             ttl_days,
+            mind,
+            instructions,
         } => {
+            // Check the inputs before creating anything.
+            let instructions = instructions.map(read_instructions).transpose()?;
+            if let Some(spec) = &mind {
+                HttpMind::from_spec_with(spec, |_| Some(String::new()))?;
+            }
             let goal = Goal {
                 objective: goal,
                 done_when: done,
@@ -153,10 +188,43 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 budget_usd: budget,
                 ttl_days,
             };
-            let history = History::create(root, &name, goal, limits)?;
+            let mut history = History::create(root, &name, goal, limits)?;
+            if let Some(text) = &instructions {
+                history.set_instructions(text)?;
+            }
+            if let Some(spec) = &mind {
+                history.set_mind(spec)?;
+            }
             let manifest = history.manifest()?;
             println!("Created agent `{name}` ({})", manifest.agent_id);
             println!("History: {}", history.dir().display());
+            if mind.is_none() {
+                println!(
+                    "Next: give it a mind with `habitat set {name} --mind <provider>/<model>`."
+                );
+            } else {
+                println!("Next: `habitat run {name}`.");
+            }
+        }
+        Command::Set {
+            name,
+            mind,
+            instructions,
+        } => {
+            if mind.is_none() && instructions.is_none() {
+                eprintln!("habitat set: pass --mind and/or --instructions.");
+                return Ok(ExitCode::from(2));
+            }
+            let mut history = History::open(root, &name)?;
+            if let Some(path) = instructions {
+                let digest = history.set_instructions(&read_instructions(path)?)?;
+                println!("Instructions updated ({}).", short_digest(&digest));
+            }
+            if let Some(spec) = mind {
+                HttpMind::from_spec_with(&spec, |_| Some(String::new()))?;
+                history.set_mind(&spec)?;
+                println!("Mind set to {spec}.");
+            }
         }
         Command::List => {
             let names = History::list(root)?;
@@ -180,6 +248,21 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 "Limits:   ${:.2} budget, {} days",
                 manifest.limits.budget_usd, manifest.limits.ttl_days
             );
+            println!("Mind:     {}", manifest.mind.as_deref().unwrap_or("(none)"));
+            match history.instructions()? {
+                Some(text) => println!(
+                    "Instruct: {} ({} chars, {})",
+                    text.lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(50)
+                        .collect::<String>(),
+                    text.chars().count(),
+                    short_digest(manifest.instructions_digest.as_deref().unwrap_or(""))
+                ),
+                None => println!("Instruct: (none)"),
+            }
             println!("Created:  {}", manifest.created_at);
             let plural = if records.len() == 1 { "" } else { "s" };
             println!("Log:      {} record{plural}", records.len());
@@ -200,6 +283,8 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
         Command::Run {
             name,
             mind,
+            max_steps,
+            allow_domains,
             price_in,
             price_out,
             demo,
@@ -209,29 +294,19 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             ..
         } => {
             if !demo {
-                eprintln!(
-                    "habitat run: only the demo plan is available yet. Try `habitat run {name} --demo`."
+                return run_agent(
+                    root,
+                    &name,
+                    mind,
+                    price_in,
+                    price_out,
+                    max_steps,
+                    allow_domains,
                 );
-                return Ok(ExitCode::from(2));
             }
-            let mind = match mind {
-                Some(spec) => {
-                    let mut mind = HttpMind::from_spec(&spec)?;
-                    if let (Some(input), Some(output)) = (price_in, price_out) {
-                        mind = mind.with_pricing(Pricing {
-                            input_per_mtok: input,
-                            output_per_mtok: output,
-                        });
-                    }
-                    if mind.pricing().is_none() && !mind.reports_cost() {
-                        eprintln!(
-                            "note: no price for {spec}; its cost will not count toward the budget. Pass --price-in and --price-out."
-                        );
-                    }
-                    Some(mind)
-                }
-                None => None,
-            };
+            let mind = mind
+                .map(|spec| build_mind(&spec, price_in, price_out))
+                .transpose()?;
             let mut runner = Runner::new(History::open(root, &name)?)?;
             let options = demo::DemoOptions {
                 crash_after,
@@ -248,6 +323,199 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
     Ok(ExitCode::SUCCESS)
 }
 
+/// Runs the agent loop with a real mind and the built-in tools.
+fn run_agent(
+    root: &std::path::Path,
+    name: &str,
+    mind: Option<String>,
+    price_in: Option<f64>,
+    price_out: Option<f64>,
+    max_steps: u64,
+    allow_domains: Vec<String>,
+) -> Result<ExitCode, Box<dyn Error>> {
+    let history = History::open(root, name)?;
+    let manifest = history.manifest()?;
+    if manifest.state == habitat_core::LifecycleState::Retired {
+        println!("`{name}` already met its goal and is retired.");
+        if let Some(summary) = finish_summary(&history)? {
+            println!("Its summary: {summary}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(spec) = mind.or(manifest.mind.clone()) else {
+        eprintln!(
+            "habitat run: `{name}` has no mind. Pass --mind <provider>/<model>, or set one with `habitat set {name} --mind ...`."
+        );
+        return Ok(ExitCode::from(2));
+    };
+    let mind = build_mind(&spec, price_in, price_out)?;
+    let instructions = history.instructions()?;
+    let workspace = history.dir().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+    let egress = (!allow_domains.is_empty()).then(|| EgressPolicy::allow(allow_domains));
+    let tools = tools::builtin(&workspace, egress);
+
+    let mut runner = Runner::new(history)?;
+    if let Some(step) = runner.last_committed_step() {
+        println!("Resuming `{name}`: steps 1 to {step} are in the log and will be replayed.");
+    } else {
+        println!("Starting `{name}` with {spec}.");
+    }
+    println!("Workspace: {}\n", workspace.display());
+
+    let spec_view = AgentSpec {
+        name,
+        objective: &manifest.goal.objective,
+        done_when: &manifest.goal.done_when,
+        instructions: instructions.as_deref(),
+    };
+    let config = AgentConfig {
+        max_steps,
+        ..AgentConfig::default()
+    };
+    let result = agent::run(
+        &mut runner,
+        &mind,
+        &spec_view,
+        &tools,
+        &config,
+        &mut print_event,
+    );
+    println!(
+        "\nSpent on models: ${:.4} of ${:.2}.",
+        runner.spent_usd(),
+        runner.budget_usd()
+    );
+    match result? {
+        AgentEnd::Finished { summary } => {
+            println!("Goal met. `{name}` is now retired.\n{summary}");
+            Ok(ExitCode::SUCCESS)
+        }
+        AgentEnd::StepLimit { step } => {
+            println!(
+                "Stopped at step {step} (--max-steps). Run again with a higher --max-steps to continue."
+            );
+            Ok(ExitCode::from(3))
+        }
+    }
+}
+
+fn print_event(event: AgentEvent<'_>) {
+    match event {
+        AgentEvent::Thought {
+            step,
+            outcome,
+            answer,
+        } => {
+            let thought = answer
+                .text
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
+            let tools: Vec<&str> = answer.tool_calls.iter().map(|c| c.name.as_str()).collect();
+            let next = if tools.is_empty() {
+                String::new()
+            } else {
+                format!(" -> {}", tools.join(", "))
+            };
+            let cost = answer
+                .cost_usd
+                .map(|c| format!(" (${c:.4})"))
+                .unwrap_or_default();
+            println!(
+                "  step {step:<3} {:<12} {:<9} {}{next}{cost}",
+                "think",
+                how(outcome),
+                clip(thought, 60)
+            );
+        }
+        AgentEvent::Acted {
+            step,
+            call,
+            outcome,
+        } => {
+            let value = outcome.value();
+            let detail = if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
+                format!("error: {}", clip(error, 70))
+            } else {
+                ["url", "path", "summary"]
+                    .iter()
+                    .find_map(|k| call.input.get(*k).and_then(|v| v.as_str()))
+                    .map(|d| clip(d, 70))
+                    .unwrap_or_default()
+            };
+            println!(
+                "  step {step:<3} {:<12} {:<9} {detail}",
+                call.name,
+                how(outcome)
+            );
+        }
+    }
+}
+
+fn how(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Executed(_) => "executed",
+        Outcome::Replayed(_) => "replayed",
+        Outcome::Resumed(_) => "resumed",
+    }
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() > max {
+        format!("{}...", text.chars().take(max).collect::<String>())
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The summary the agent gave when it called `finish`.
+fn finish_summary(history: &History) -> Result<Option<String>, CoreError> {
+    Ok(history
+        .records()?
+        .into_iter()
+        .rev()
+        .find_map(|r| match r.entry {
+            LogEntry::ToolCall { tool, result, .. } if tool == tools::FINISH => {
+                result["summary"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        }))
+}
+
+fn build_mind(
+    spec: &str,
+    price_in: Option<f64>,
+    price_out: Option<f64>,
+) -> Result<HttpMind, Box<dyn Error>> {
+    let mut mind = HttpMind::from_spec(spec)?;
+    if let (Some(input), Some(output)) = (price_in, price_out) {
+        mind = mind.with_pricing(Pricing {
+            input_per_mtok: input,
+            output_per_mtok: output,
+        });
+    }
+    if mind.pricing().is_none() && !mind.reports_cost() {
+        eprintln!(
+            "note: no price for {spec}; its cost will not count toward the budget. Pass --price-in and --price-out."
+        );
+    }
+    Ok(mind)
+}
+
+fn read_instructions(path: PathBuf) -> Result<String, Box<dyn Error>> {
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read instructions from {}: {e}", path.display()))?;
+    if text.trim().is_empty() {
+        return Err(format!("{} is empty", path.display()).into());
+    }
+    Ok(text)
+}
+
+fn short_digest(digest: &str) -> String {
+    digest.chars().take(15).collect()
+}
+
 /// One human-readable line per record.
 fn summarize(record: &Record) -> String {
     let detail = match &record.entry {
@@ -259,6 +527,18 @@ fn summarize(record: &Record) -> String {
         LogEntry::ToolCall { step, tool, .. } => format!("tool       step {step}: {tool}"),
         LogEntry::Moved { from_body, to_body } => format!("moved      {from_body} -> {to_body}"),
         LogEntry::State { state } => format!("state      {state:?}"),
+        LogEntry::Instructions { digest, text } => format!(
+            "instruct   {} ({} chars, {})",
+            text.lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(40)
+                .collect::<String>(),
+            text.chars().count(),
+            &digest[..digest.len().min(15)]
+        ),
+        LogEntry::Mind { mind } => format!("mind       {mind}"),
     };
     format!("{:>5}  {}  {detail}", record.seq, record.at)
 }
@@ -298,6 +578,8 @@ mod tests {
             done: "8 reports".into(),
             budget: 30.0,
             ttl_days: 90,
+            mind: Some("ollama/qwen3".into()),
+            instructions: None,
         };
         assert_eq!(execute(create, root.path()).unwrap(), ExitCode::SUCCESS);
         let status = Command::Status {
@@ -309,5 +591,49 @@ mod tests {
             json: true,
         };
         assert_eq!(execute(log, root.path()).unwrap(), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn run_needs_a_mind_and_set_records_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let instructions = root.path().join("instructions.md");
+        std::fs::write(&instructions, "Be brief.").unwrap();
+        let create = Command::Create {
+            name: "a".into(),
+            goal: "g".into(),
+            done: "d".into(),
+            budget: 1.0,
+            ttl_days: 1,
+            mind: None,
+            instructions: Some(instructions.clone()),
+        };
+        execute(create, root.path()).unwrap();
+        let run = |root: &std::path::Path| {
+            run_agent(root, "a", None, None, None, 10, Vec::new()).unwrap()
+        };
+        assert_eq!(run(root.path()), ExitCode::from(2));
+
+        let set = Command::Set {
+            name: "a".into(),
+            mind: Some("ollama/qwen3".into()),
+            instructions: Some(instructions),
+        };
+        assert_eq!(execute(set, root.path()).unwrap(), ExitCode::SUCCESS);
+        let history = History::open(root.path(), "a").unwrap();
+        assert_eq!(
+            history.manifest().unwrap().mind.as_deref(),
+            Some("ollama/qwen3")
+        );
+        assert_eq!(
+            history.instructions().unwrap().as_deref(),
+            Some("Be brief.")
+        );
+
+        let bad = Command::Set {
+            name: "a".into(),
+            mind: Some("nonsense".into()),
+            instructions: None,
+        };
+        assert!(execute(bad, root.path()).is_err());
     }
 }

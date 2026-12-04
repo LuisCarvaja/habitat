@@ -21,6 +21,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+pub mod agent;
+pub mod tools;
+
 /// What kind of action a step performs. It decides how the step is resumed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
@@ -180,6 +183,34 @@ impl Runner {
         let mut steps: Vec<u64> = self.pending.iter().copied().collect();
         steps.sort_unstable();
         steps
+    }
+
+    /// The recorded answer of a model step, without checking the request.
+    ///
+    /// The agent loop uses this: its conversation is rebuilt from the log
+    /// itself, so a recorded answer is always the right one to continue from,
+    /// even if the instructions changed since.
+    pub fn recorded_answer(&self, step: u64) -> Option<Result<ModelResponse, RunError>> {
+        self.committed
+            .get(&step)
+            .filter(|c| c.digest.is_some())
+            .map(|c| parse_response(step, &c.result))
+    }
+
+    /// The agent's budget, in US dollars.
+    pub fn budget_usd(&self) -> f64 {
+        self.budget_usd
+    }
+
+    /// Budget left, in US dollars.
+    pub fn budget_left_usd(&self) -> f64 {
+        self.budget_usd - self.spent_usd
+    }
+
+    /// Marks the agent as retired: its goal is met. A retired agent does not run again.
+    pub fn retire(&mut self) -> Result<(), RunError> {
+        self.history.set_state(LifecycleState::Retired)?;
+        Ok(())
     }
 
     /// Dollars spent on models, from answers whose cost is known.
@@ -567,6 +598,8 @@ mod tests {
                     output_tokens: 5,
                 },
                 cost_usd: Some(self.cost),
+                tool_calls: Vec::new(),
+                stop_reason: None,
             })
         }
     }
@@ -575,6 +608,7 @@ mod tests {
         ModelRequest {
             system: None,
             messages: vec![habitat_minds::Message::user(text)],
+            tools: Vec::new(),
             max_tokens: 100,
         }
     }

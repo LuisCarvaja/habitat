@@ -110,9 +110,16 @@ The demo uses the mind for step 5 (the summary); the other steps stay
 simulated. Use a new agent: an agent whose step 5 was recorded by the
 simulated mind will report a divergence, because the prompt is different.
 
+## Tool use
+
+Requests can carry tools (`ToolSpec`: name, description, JSON Schema) and
+messages can carry tool calls and tool results. Both API shapes are mapped:
+Anthropic `tool_use` / `tool_result` blocks, and OpenAI `tool_calls` / `tool`
+messages. The agent loop that uses them is described in
+[agent-loop.md](agent-loop.md).
+
 ## Not built yet
 
-- Tool use: the model choosing tools, and a real agent loop.
 - Streaming answers.
 - Retries with backoff for rate limits and overloaded providers.
 - Keys through the broker instead of environment variables.

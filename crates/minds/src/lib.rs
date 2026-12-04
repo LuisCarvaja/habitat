@@ -24,42 +24,109 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// One piece of a message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Part {
+    /// Plain text.
+    Text {
+        /// The text.
+        text: String,
+    },
+    /// The model asks to run a tool.
+    ToolUse {
+        /// Id given by the provider, echoed back in the result.
+        id: String,
+        /// Tool name.
+        name: String,
+        /// Tool input, as JSON.
+        input: Value,
+    },
+    /// The result of a tool, sent back to the model.
+    ToolResult {
+        /// Id of the [`Part::ToolUse`] this answers.
+        tool_use_id: String,
+        /// Result, as text (usually JSON).
+        content: String,
+        /// True if the tool failed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+    },
+}
+
 /// A message in a conversation with a model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     /// `user` or `assistant`.
     pub role: String,
-    /// Plain text content.
-    pub content: String,
+    /// What the message holds.
+    pub content: Vec<Part>,
 }
 
 impl Message {
-    /// A message from the user (the agent's runtime).
-    pub fn user(content: impl Into<String>) -> Self {
+    /// A text message from the user (the agent's runtime).
+    pub fn user(text: impl Into<String>) -> Self {
         Self {
             role: "user".into(),
-            content: content.into(),
+            content: vec![Part::Text { text: text.into() }],
         }
     }
 
-    /// A message from the model.
-    pub fn assistant(content: impl Into<String>) -> Self {
+    /// A text message from the model.
+    pub fn assistant(text: impl Into<String>) -> Self {
         Self {
             role: "assistant".into(),
-            content: content.into(),
+            content: vec![Part::Text { text: text.into() }],
         }
     }
+
+    /// The text parts joined.
+    pub fn text(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(|p| match p {
+                Part::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    }
+}
+
+/// A tool the model may ask for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    /// Name, for example `web.fetch`. Use letters, digits, `_`, `-` and `.`.
+    pub name: String,
+    /// What it does and when to use it, for the model.
+    pub description: String,
+    /// JSON Schema of the input.
+    pub input_schema: Value,
+}
+
+/// A tool the model asked for in its answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    /// Id given by the provider.
+    pub id: String,
+    /// Tool name.
+    pub name: String,
+    /// Tool input, as JSON.
+    pub input: Value,
 }
 
 /// What is sent to a model. Its digest is recorded in the log, so a changed
 /// prompt is noticed when an agent resumes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelRequest {
     /// Instructions for the model, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     /// The conversation so far.
     pub messages: Vec<Message>,
+    /// Tools the model may ask for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolSpec>,
     /// Upper bound on the answer's length.
     pub max_tokens: u32,
 }
@@ -85,6 +152,22 @@ pub struct ModelResponse {
     /// Cost in US dollars, when a price is known. `None` means unknown, not free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Tools the model asked for, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    /// Why the model stopped, as reported by the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+}
+
+/// What a provider answered, before cost is applied.
+struct Parsed {
+    text: String,
+    model: String,
+    usage: Usage,
+    reported_cost: Option<f64>,
+    tool_calls: Vec<ToolCall>,
+    stop_reason: Option<String>,
 }
 
 /// Price of a model in US dollars per million tokens.
@@ -338,17 +421,48 @@ impl HttpMind {
         }
     }
 
-    fn complete_anthropic(
-        &self,
-        request: &ModelRequest,
-    ) -> Result<(String, String, Usage, Option<f64>), MindError> {
+    fn complete_anthropic(&self, request: &ModelRequest) -> Result<Parsed, MindError> {
+        let messages: Vec<Value> = request
+            .messages
+            .iter()
+            .map(|m| {
+                let content: Vec<Value> = m
+                    .content
+                    .iter()
+                    .map(|part| match part {
+                        Part::Text { text } => json!({"type": "text", "text": text}),
+                        Part::ToolUse { id, name, input } => {
+                            json!({"type": "tool_use", "id": id, "name": name, "input": input})
+                        }
+                        Part::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                        } => json!({
+                            "type": "tool_result",
+                            "tool_use_id": tool_use_id,
+                            "content": content,
+                            "is_error": is_error,
+                        }),
+                    })
+                    .collect();
+                json!({"role": m.role, "content": content})
+            })
+            .collect();
         let mut body = json!({
             "model": self.model,
             "max_tokens": request.max_tokens,
-            "messages": request.messages,
+            "messages": messages,
         });
         if let Some(system) = &request.system {
             body["system"] = json!(system);
+        }
+        if !request.tools.is_empty() {
+            body["tools"] = request
+                .tools
+                .iter()
+                .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.input_schema}))
+                .collect();
         }
         let key = self.api_key.clone().unwrap_or_default();
         let answer = self.post(
@@ -359,38 +473,92 @@ impl HttpMind {
             ],
             &body,
         )?;
-        let text = answer["content"]
+        let blocks = answer["content"]
             .as_array()
-            .ok_or_else(|| self.bad("no `content`"))?
+            .ok_or_else(|| self.bad("no `content`"))?;
+        let text = blocks
             .iter()
             .filter(|block| block["type"] == "text")
             .filter_map(|block| block["text"].as_str())
             .collect::<Vec<_>>()
             .join("");
-        let usage = Usage {
-            input_tokens: answer["usage"]["input_tokens"].as_u64().unwrap_or(0),
-            output_tokens: answer["usage"]["output_tokens"].as_u64().unwrap_or(0),
-        };
-        let model = answer["model"].as_str().unwrap_or(&self.model).to_owned();
-        Ok((text, model, usage, None))
+        let tool_calls = blocks
+            .iter()
+            .filter(|block| block["type"] == "tool_use")
+            .map(|block| ToolCall {
+                id: block["id"].as_str().unwrap_or_default().to_owned(),
+                name: block["name"].as_str().unwrap_or_default().to_owned(),
+                input: block["input"].clone(),
+            })
+            .collect();
+        Ok(Parsed {
+            text,
+            model: answer["model"].as_str().unwrap_or(&self.model).to_owned(),
+            usage: Usage {
+                input_tokens: answer["usage"]["input_tokens"].as_u64().unwrap_or(0),
+                output_tokens: answer["usage"]["output_tokens"].as_u64().unwrap_or(0),
+            },
+            reported_cost: None,
+            tool_calls,
+            stop_reason: answer["stop_reason"].as_str().map(str::to_owned),
+        })
     }
 
-    fn complete_openai(
-        &self,
-        request: &ModelRequest,
-    ) -> Result<(String, String, Usage, Option<f64>), MindError> {
+    fn complete_openai(&self, request: &ModelRequest) -> Result<Parsed, MindError> {
         let mut messages = Vec::new();
         if let Some(system) = &request.system {
             messages.push(json!({"role": "system", "content": system}));
         }
         for message in &request.messages {
-            messages.push(json!(message));
+            let text = message.text();
+            let uses: Vec<Value> = message
+                .content
+                .iter()
+                .filter_map(|p| match p {
+                    Part::ToolUse { id, name, input } => Some(json!({
+                        "id": id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": input.to_string()},
+                    })),
+                    _ => None,
+                })
+                .collect();
+            // Tool results become `tool` messages, which must come right after
+            // the assistant message that asked for them.
+            for part in &message.content {
+                if let Part::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } = part
+                {
+                    messages.push(
+                        json!({"role": "tool", "tool_call_id": tool_use_id, "content": content}),
+                    );
+                }
+            }
+            if message.role == "assistant" {
+                let mut m = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { json!(text) }});
+                if !uses.is_empty() {
+                    m["tool_calls"] = json!(uses);
+                }
+                messages.push(m);
+            } else if !text.is_empty() {
+                messages.push(json!({"role": message.role, "content": text}));
+            }
         }
-        let body = json!({
+        let mut body = json!({
             "model": self.model,
             "max_tokens": request.max_tokens,
             "messages": messages,
         });
+        if !request.tools.is_empty() {
+            body["tools"] = request
+                .tools
+                .iter()
+                .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.input_schema}}))
+                .collect();
+        }
         let mut headers: Vec<(&str, String)> = self
             .api_key
             .iter()
@@ -400,18 +568,53 @@ impl HttpMind {
             headers.push(("x-title", "Habitat AI".to_owned()));
         }
         let answer = self.post("/chat/completions", &headers, &body)?;
-        let text = answer["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or_else(|| self.bad("no `choices[0].message.content`"))?
-            .to_owned();
-        let usage = Usage {
-            input_tokens: answer["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-            output_tokens: answer["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-        };
-        let model = answer["model"].as_str().unwrap_or(&self.model).to_owned();
-        // OpenRouter reports what the call cost, in credits (US dollars).
-        let reported = answer["usage"]["cost"].as_f64();
-        Ok((text, model, usage, reported))
+        let choice = &answer["choices"][0];
+        if choice.is_null() {
+            return Err(self.bad("no `choices[0]`"));
+        }
+        let message = &choice["message"];
+        let text = message["content"].as_str().unwrap_or_default().to_owned();
+        let tool_calls = message["tool_calls"]
+            .as_array()
+            .map(|calls| {
+                calls
+                    .iter()
+                    .enumerate()
+                    .map(|(i, call)| {
+                        let arguments = &call["function"]["arguments"];
+                        let input = match arguments {
+                            Value::String(raw) => serde_json::from_str(raw)
+                                .unwrap_or_else(|_| json!({"_unparsed_arguments": raw})),
+                            Value::Null => json!({}),
+                            other => other.clone(),
+                        };
+                        ToolCall {
+                            id: call["id"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("call_{i}")),
+                            name: call["function"]["name"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                            input,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Parsed {
+            text,
+            model: answer["model"].as_str().unwrap_or(&self.model).to_owned(),
+            usage: Usage {
+                input_tokens: answer["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+                output_tokens: answer["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+            },
+            // OpenRouter reports what the call cost, in credits (US dollars).
+            reported_cost: answer["usage"]["cost"].as_f64(),
+            tool_calls,
+            stop_reason: choice["finish_reason"].as_str().map(str::to_owned),
+        })
     }
 }
 
@@ -421,16 +624,20 @@ impl Mind for HttpMind {
     }
 
     fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, MindError> {
-        let (text, model, usage, reported) = match self.provider {
+        let parsed = match self.provider {
             Provider::Anthropic => self.complete_anthropic(request)?,
             _ => self.complete_openai(request)?,
         };
         Ok(ModelResponse {
-            text,
-            model,
-            usage,
+            text: parsed.text,
+            model: parsed.model,
+            usage: parsed.usage,
             // A cost reported by the provider beats one computed from prices.
-            cost_usd: reported.or_else(|| self.pricing.map(|p| p.cost(usage))),
+            cost_usd: parsed
+                .reported_cost
+                .or_else(|| self.pricing.map(|p| p.cost(parsed.usage))),
+            tool_calls: parsed.tool_calls,
+            stop_reason: parsed.stop_reason,
         })
     }
 }
@@ -503,6 +710,7 @@ mod tests {
         ModelRequest {
             system: Some("Be brief.".into()),
             messages: vec![Message::user("Say hi")],
+            tools: Vec::new(),
             max_tokens: 50,
         }
     }
@@ -640,5 +848,125 @@ mod tests {
         let err = mind.complete(&request()).unwrap_err();
         assert!(matches!(err, MindError::Provider { status: 401, .. }));
         assert!(err.to_string().contains("invalid x-api-key"));
+    }
+
+    fn tool_request() -> ModelRequest {
+        ModelRequest {
+            system: Some("You are an agent.".into()),
+            messages: vec![
+                Message::user("Get the page"),
+                Message {
+                    role: "assistant".into(),
+                    content: vec![
+                        Part::Text {
+                            text: "Fetching.".into(),
+                        },
+                        Part::ToolUse {
+                            id: "t1".into(),
+                            name: "web.fetch".into(),
+                            input: json!({"url": "https://example.com"}),
+                        },
+                    ],
+                },
+                Message {
+                    role: "user".into(),
+                    content: vec![Part::ToolResult {
+                        tool_use_id: "t1".into(),
+                        content: "{\"status\":200}".into(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            tools: vec![ToolSpec {
+                name: "finish".into(),
+                description: "Stop.".into(),
+                input_schema: json!({"type": "object", "properties": {"summary": {"type": "string"}}}),
+            }],
+            max_tokens: 100,
+        }
+    }
+
+    #[test]
+    fn anthropic_tool_use_round_trip() {
+        let (url, server) = fake_server(
+            200,
+            json!({
+                "model": "m",
+                "stop_reason": "tool_use",
+                "content": [
+                    {"type": "text", "text": "Done."},
+                    {"type": "tool_use", "id": "t2", "name": "finish", "input": {"summary": "ok"}}
+                ],
+                "usage": {"input_tokens": 1, "output_tokens": 1}
+            }),
+        );
+        let mind = HttpMind::from_spec_with("anthropic/m", |name| match name {
+            "ANTHROPIC_API_KEY" => Some("k".into()),
+            "ANTHROPIC_BASE_URL" => Some(url.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let answer = mind.complete(&tool_request()).unwrap();
+        assert_eq!(answer.tool_calls.len(), 1);
+        assert_eq!(answer.tool_calls[0].name, "finish");
+        assert_eq!(answer.tool_calls[0].input["summary"], "ok");
+        assert_eq!(answer.stop_reason.as_deref(), Some("tool_use"));
+
+        let sent = server.join().unwrap();
+        assert!(sent.contains("\"type\":\"tool_use\""));
+        assert!(sent.contains("\"type\":\"tool_result\""));
+        assert!(sent.contains("\"input_schema\""));
+    }
+
+    #[test]
+    fn openai_tool_use_round_trip() {
+        let (url, server) = fake_server(
+            200,
+            json!({
+                "model": "m",
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "c9", "type": "function",
+                            "function": {"name": "finish", "arguments": "{\"summary\":\"ok\"}"}
+                        }]
+                    }
+                }],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            }),
+        );
+        let mind = HttpMind::from_spec_with("ollama/m", |name| {
+            (name == "OLLAMA_HOST").then(|| url.clone())
+        })
+        .unwrap();
+        let answer = mind.complete(&tool_request()).unwrap();
+        assert_eq!(answer.text, "");
+        assert_eq!(answer.tool_calls[0].id, "c9");
+        assert_eq!(answer.tool_calls[0].input["summary"], "ok");
+
+        let sent = server.join().unwrap();
+        let body: Value = serde_json::from_str(
+            sent.split_once("\n{")
+                .map(|(_, b)| format!("{{{b}"))
+                .unwrap()
+                .as_str(),
+        )
+        .unwrap();
+        let roles: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["system", "user", "assistant", "tool"]);
+        assert_eq!(
+            body["messages"][2]["tool_calls"][0]["function"]["name"],
+            "web.fetch"
+        );
+        assert_eq!(body["messages"][3]["tool_call_id"], "t1");
+        assert_eq!(body["tools"][0]["type"], "function");
     }
 }

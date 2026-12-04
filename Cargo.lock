@@ -370,6 +370,7 @@ name = "habitat-ai"
 version = "0.0.1"
 dependencies = [
  "clap",
+ "habitat-broker",
  "habitat-core",
  "habitat-minds",
  "habitat-runtime",
@@ -397,6 +398,7 @@ version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "time",
@@ -417,12 +419,15 @@ dependencies = [
 name = "habitat-runtime"
 version = "0.0.1"
 dependencies = [
+ "habitat-broker",
  "habitat-core",
  "habitat-minds",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
+ "ureq",
 ]
 
 [[package]]
