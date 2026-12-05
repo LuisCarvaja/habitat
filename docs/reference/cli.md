@@ -178,6 +178,18 @@ Options:
       --reason <REASON>  Why it is retired, kept in its legacy
 ```
 
+### `habitat daemon`
+
+```text
+Keep agents on schedule: wake sleeping agents when their time comes and run them, and retire agents whose lifetime ended. Runs until stopped (Ctrl+C), checking every --interval seconds
+
+Usage: habitat daemon [OPTIONS]
+
+Options:
+      --once                Check once and exit, for a scheduler such as cron or Task Scheduler
+      --interval <SECONDS>  Seconds between checks [default: 60]
+```
+
 ## Move between machines
 
 ### `habitat move`

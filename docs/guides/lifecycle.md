@@ -22,9 +22,74 @@ habitat wake NAME
 time. The agent can also sleep itself with its `sleep` tool. `run` refuses
 to start a sleeping agent before its wake time and wakes it after.
 
-!!! note
-    Sleeping agents do not wake by themselves yet: run them after their wake
-    time.
+## Wake on time: the daemon
+
+`habitat daemon` keeps agents on schedule. Every minute it:
+
+- **wakes and runs** sleeping agents whose wake time has come, one at a
+  time, with their own mind and body;
+- **retires** agents whose lifetime is over, leaving their legacy.
+
+```bash
+habitat daemon                  # runs until Ctrl+C
+habitat daemon --interval 300   # check every 5 minutes
+habitat daemon --once           # one check, for cron or Task Scheduler
+```
+
+What it did goes to the terminal and to `daemon.log` in the Habitat home.
+An agent never runs twice at once: if you run one yourself while the daemon
+is running it, the second run is refused.
+
+### Start it with your session
+
+The daemon needs the same environment as `habitat run`: the model's key and
+any secrets' variables. Install Habitat first so it has a fixed path:
+
+```bash
+cargo install --path crates/cli     # puts habitat in ~/.cargo/bin
+```
+
+=== "Windows"
+
+    Keys for a scheduled task must be user environment variables. This
+    stores the value in your Windows profile, readable by programs you run:
+
+    ```powershell
+    [Environment]::SetEnvironmentVariable("OPENROUTER_API_KEY", (Get-Secret -Name OpenRouter -AsPlainText), "User")
+    schtasks /Create /TN "Habitat daemon" /SC ONLOGON /TR "$HOME\.cargo\bin\habitat.exe daemon"
+    ```
+
+    Remove it with `schtasks /Delete /TN "Habitat daemon"`.
+
+=== "Linux"
+
+    A user service, `~/.config/systemd/user/habitat.service`:
+
+    ```ini
+    [Service]
+    ExecStart=%h/.cargo/bin/habitat daemon
+    EnvironmentFile=%h/.config/habitat/env
+    Restart=on-failure
+
+    [Install]
+    WantedBy=default.target
+    ```
+
+    Put `OPENROUTER_API_KEY=...` in `~/.config/habitat/env` (mode 600), then
+    `systemctl --user enable --now habitat`.
+
+=== "macOS"
+
+    The simplest: `habitat daemon --once` from cron every few minutes, with
+    the keys in the crontab's environment. A launchd agent works too.
+
+## Lifetime
+
+Every agent has a lifetime of `ttl_days` (30 by default), counted from its
+birth or from its last new goal. `habitat status` shows when it ends
+(`Ends:`). When it ends before the goal is met, the agent retires on its next
+run or daemon check, and its legacy says so. `habitat mutate` gives it a new
+goal and a new lifetime; `--ttl-days` changes its length.
 
 ## A new goal
 

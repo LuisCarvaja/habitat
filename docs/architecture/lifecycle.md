@@ -32,6 +32,7 @@ stateDiagram-v2
 | `habitat retire NAME [--reason ...]` | Retires it before its goal is met | `legacy`, `state` |
 | `habitat move NAME --to FILE [--recipient KEY\|FILE]... [--no-encrypt]` | Moves it out to an encrypted bundle | `moved`, `state` |
 | `habitat import FILE [--identity FILE]` | Moves it in on this machine | `moved`, `state` |
+| `habitat daemon [--once] [--interval S]` | Wakes due sleepers and runs them; retires agents whose lifetime ended | `state`, `legacy` |
 | `habitat key` | Prints this machine's public key, creating it the first time | nothing |
 | `habitat grant NAME --shell --browser --read DIR --write DIR` / `habitat revoke NAME` | Permissions on this machine beyond the workspace ([bodies.md](bodies.md)) | `granted`, `revoked` |
 
@@ -76,6 +77,23 @@ When an agent calls `finish`, or its owner runs `retire`, Habitat writes its
 record. It covers the goal and done condition, the outcome, steps, model
 calls, spend, minds used, earlier goals, the facts it remembered and the files
 it left.
+
+## Lifetime and the daemon
+
+An agent's lifetime is `ttl_days`, counted from its `born` entry or its last
+`mutated` entry, so a new goal brings a new lifetime. When the lifetime ends
+before the goal is met, the next `habitat run` or daemon check retires it,
+with a legacy that says its lifetime ended, and drops its grants.
+
+`habitat daemon` checks every agent once a minute (`--interval`), or once
+(`--once`, for an external scheduler). It retires agents past their
+lifetime, then wakes and runs sleeping agents whose `wake_at` has passed,
+one after another, each with its own mind and body. Each run holds
+`run.lock` in the agent's folder, an operating-system file lock released
+even if the process dies, so the daemon and a manual run never drive the
+same agent at once. It writes what it did to `daemon.log` in the Habitat
+home. Agents that stopped mid-run (`working`) are not resumed by the daemon:
+resuming may spend money, so it waits for the owner.
 
 ## Moving
 
@@ -142,6 +160,9 @@ Details:
 ## Not built yet
 
 - Moving through S3 or SSH without a file.
+- Running several due agents in parallel from the daemon (today, one after
+  another).
 - A daemon that wakes sleeping agents on time, and wake on events.
-- Lifetime enforcement (`ttl_days`): today it is recorded, not enforced.
+- Waking agents from a phone or the cloud; today `habitat daemon` wakes them
+  on the machine where they live.
 - Secrets revoked on retirement (secrets are not built yet).

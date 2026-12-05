@@ -10,9 +10,11 @@
     vm-console.log           the VM's console, for troubleshooting
     vm-qemu.log              QEMU's own messages
     egress.jsonl             every request through the broker
+    run.lock                 held while it runs, so it never runs twice
   identity.txt               this machine's private key (keep private, back up)
   grants.json                permissions on this machine
   secrets.json               secret names, sources and domains (never values)
+  daemon.log                 what habitat daemon did
   images/x86_64/             the VM's Linux image
 ```
 

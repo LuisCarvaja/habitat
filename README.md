@@ -84,7 +84,7 @@ adapters for frameworks such as the Claude Agent SDK and LangGraph.
 - [x] Agent loop: the mind chooses tools (`web.fetch`, `file.read`, `file.write`, `finish`) until the goal is met
 - [x] Memory: working memory summarized as it grows, and facts the agent saves on purpose
 - [x] Agents defined in Markdown with frontmatter; AGENTS.md supported
-- [x] Lifecycle: `create`, `run`, `sleep`, `wake`, `mutate`, `retire` with a legacy, `move` and `import` with encrypted bundles
+- [x] Lifecycle: `create`, `run`, `sleep`, `wake`, `mutate`, `retire` with a legacy, `move` and `import` with encrypted bundles, and `habitat daemon` to wake agents on time and end their lifetimes
 - [x] Minds: Anthropic, OpenAI, OpenRouter, Fireworks, Ollama and any OpenAI-compatible API with tool use
 - [x] Egress broker: allowed domains, secrets filled in without the agent seeing them, a log of every request
 - [ ] Claude Agent SDK adapter
