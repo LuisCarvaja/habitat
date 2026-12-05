@@ -13,13 +13,22 @@ contributions right now are **feedback on the design** and **real use cases**.
 
 ## Development setup
 
-You need Rust (stable, 1.85 or newer).
+You need Rust (1.89 or newer; `rust-toolchain.toml` picks the version CI uses).
 
 ```bash
 git clone https://github.com/habitat-ai-labs/habitat
 cd habitat
 cargo build
 cargo test
+```
+
+Agents in VMs run `habitat-guest`, which is built for Linux whatever your
+system. Build it after changing `crates/guest` or the protocol, and
+`habitat` puts it in every VM it starts (`habitat bodies` shows it):
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo build --release -p habitat-guest --target x86_64-unknown-linux-musl
 ```
 
 Before opening a pull request:

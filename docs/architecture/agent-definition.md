@@ -52,7 +52,7 @@ done condition, from the file or from flags. Flags win over the file.
 | `reasoning` | `none` to `max` | provider default | yes |
 | `body` | `vm` or `host` | `vm` | yes |
 | `browser` | `lightpanda` or `cdp:ws(s)://...` | none | yes |
-| `memory` | Memory for its VM, in MiB (768 to 65536) | 768, or 1024 with `lightpanda` | yes |
+| `memory` | Memory for its VM, in MiB (256 to 65536) | 384, or 1024 with `lightpanda` | yes |
 | `compact_at` | Tokens before older steps are summarized | from the model, see [memory.md](memory.md) | yes |
 | `context_window` | The mind's context window, for providers that do not publish it | from the provider | yes |
 | `max_steps` | Step limit per run | 60 | yes |

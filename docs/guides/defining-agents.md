@@ -40,7 +40,7 @@ Flags given to `create` win over the file.
 | `allow_domains` | Domains `web.fetch` may reach; `*` or omitted means any |
 | `body` | `vm` (default) or `host` |
 | `browser` | `lightpanda` (in its VM) or `cdp:wss://...`; see [Browsers](browsers.md) |
-| `memory` | Memory for its VM in MiB (default 768, or 1024 with `lightpanda`) |
+| `memory` | Memory for its VM in MiB (default 384, or 1024 with `lightpanda`) |
 | `reasoning` | Reasoning effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
 | `compact_at` | Summarize older steps past this many tokens |
 | `context_window` | The model's context window, for providers that do not publish it |

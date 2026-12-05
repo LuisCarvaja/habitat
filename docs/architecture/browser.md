@@ -39,8 +39,9 @@ waits for `document.readyState === "complete"`, and reads the page with
 Lightpanda needs glibc 2.35 or newer, so the VM image (from `image-v0.2.0`)
 is a minimal Ubuntu 24.04 built with `debootstrap`: Python, curl, git, CA
 certificates, busybox, `habitat-guest` and Lightpanda (AGPL-3.0, shipped
-unmodified as a separate program). About 57 MB compressed; VMs get 1 GiB of
-memory. CI builds it, boots it, and drives a JavaScript page with
+unmodified as a separate program). Since `image-v0.3.0` the system is a
+read-only disk read as needed ([Bodies](bodies.md)); VMs with Lightpanda get
+1 GiB of memory, for pages heavy on JavaScript. CI builds it, boots it, and drives a JavaScript page with
 Lightpanda before publishing.
 
 ## Not yet

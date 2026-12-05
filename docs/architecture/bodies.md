@@ -95,16 +95,32 @@ Not yet:
 `habitat run NAME --body vm` (or `body: vm` in the definition) runs the agent
 in its own VM, started with QEMU:
 
-- **Image:** a Linux kernel and an initramfs with a minimal Ubuntu (Python,
-  curl, git, busybox), the Lightpanda browser ([Browser](browser.md)) and
-  `habitat-guest` ([`crates/guest`](https://github.com/habitat-ai-labs/habitat/tree/main/crates/guest)), in
-  `images/x86_64` in the Habitat home. The `VM image` workflow builds it with
+- **Image:** in `images/x86_64` in the Habitat home, three files:
+  `vmlinuz` (Ubuntu's kernel); `rootfs.img`, the system as a read-only
+  squashfs disk (a minimal Ubuntu with Python, curl, git, busybox, the
+  Lightpanda browser ([Browser](browser.md)) and
+  `habitat-guest` ([`crates/guest`](https://github.com/habitat-ai-labs/habitat/tree/main/crates/guest)));
+  and `boot.cpio.gz`, a tiny initramfs that mounts the disk under a
+  writable layer in memory (overlayfs) and switches to it. The system is
+  read from the disk as needed, so a VM boots in 128 MiB; every VM shares
+  the same read-only file. The `VM image` workflow builds it with
   [`images/build.sh`](https://github.com/habitat-ai-labs/habitat/blob/main/images/build.sh), boots it once as a test and
   publishes it as release assets under an `image-v*` tag. Habitat downloads
   that release on the first VM run and checks every file against
   `SHA256SUMS`; nothing is used unless all files match. A `VERSION` file
   records the release; an image without one was built by hand and is never
   replaced.
+- **The guest comes with Habitat:** when `habitat-guest` built from the
+  same sources can be found (`HABITAT_GUEST`, next to the `habitat`
+  program, or a `x86_64-unknown-linux-musl` build in a source checkout's
+  `target`), it is appended to the boot initramfs as a second archive and
+  replaces the image's own, so the two sides always match and a change to
+  the guest needs no new image. `habitat bodies` shows which one is used.
+  At boot, the host checks the guest's protocol version (`ping`) and refuses
+  one that speaks another.
+- **Memory:** 384 MiB by default, 1024 MiB with Lightpanda, set with
+  `memory:` or `--memory` (256 to 65536). Images before 0.3.0 hold the
+  whole system in memory and get at least 768 MiB.
 - **No network card** (`-nic none`). With allowed domains or secrets, a
   third serial port carries a tunnel to the broker, the VM's only way out
   ([Broker](broker.md)).

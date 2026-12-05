@@ -73,9 +73,9 @@ Check what your machine can do:
 habitat bodies
 ```
 
-The VM's Linux image is downloaded and verified on the first VM run. Until
-the first image is published, build it on Linux or WSL with
-`images/build.sh ~/.habitat/images/x86_64`.
+The VM's Linux image is downloaded and verified on the first VM run. To
+build your own instead, on Linux or WSL:
+`sudo images/build.sh ~/.habitat/images/x86_64`.
 
 You can skip the VM and run agents on your computer with `--body host`; see
 [Bodies](../guides/bodies.md).

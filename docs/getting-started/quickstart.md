@@ -16,7 +16,7 @@ Each step appears as it happens: what the agent thought, which tool it used
 and how it ended. Your output will differ; it looks like this:
 
 ```text
-Starting a VM (whpx, 768 MiB, no network)...
+Starting a VM (whpx, 384 MiB, no network)...
   step 1   think            executed  I'll write the file with shell. -> shell ($0.0002)
   step 2   shell            executed  exit 0: date -u > notes.md; uname -a >> notes.md
   step 3   think            executed   -> finish ($0.0003)
