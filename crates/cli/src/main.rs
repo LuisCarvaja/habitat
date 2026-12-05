@@ -1903,13 +1903,14 @@ fn parse_recipients(values: &[String]) -> Result<Vec<KeyRecipient>, Box<dyn Erro
 /// UTF-16 as Windows PowerShell 5 writes `>` redirects.
 fn decode_text(bytes: &[u8]) -> String {
     let utf16 = |le: bool| {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| {
+        let (pairs, _) = bytes[2..].as_chunks::<2>();
+        let units: Vec<u16> = pairs
+            .iter()
+            .map(|&pair| {
                 if le {
-                    u16::from_le_bytes([c[0], c[1]])
+                    u16::from_le_bytes(pair)
                 } else {
-                    u16::from_be_bytes([c[0], c[1]])
+                    u16::from_be_bytes(pair)
                 }
             })
             .collect();
