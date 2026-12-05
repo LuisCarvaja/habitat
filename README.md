@@ -86,7 +86,7 @@ adapters for frameworks such as the Claude Agent SDK and LangGraph.
 - [x] Agents defined in Markdown with frontmatter; AGENTS.md supported
 - [x] Lifecycle: `create`, `run`, `sleep`, `wake`, `mutate`, `retire` with a legacy, `move` and `import` with encrypted bundles
 - [x] Minds: Anthropic, OpenAI, OpenRouter, Fireworks, Ollama and any OpenAI-compatible API with tool use
-- [ ] Egress broker with secret injection and per-domain logging
+- [x] Egress broker: allowed domains, secrets filled in without the agent seeing them, a log of every request
 - [ ] Claude Agent SDK adapter
 
 Platforms for v0.1: macOS on Apple Silicon and Linux with KVM. Windows 11 is

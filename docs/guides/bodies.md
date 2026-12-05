@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | Where | Its own Linux VM | Your computer, as you |
 | Sees | Only its workspace | What you grant |
-| Network | No network card in the VM; `web.fetch` runs outside it, within `allow_domains` | `shell` reaches whatever you can |
+| Network | Only through the broker, to `allow_domains`; none if empty | `shell` reaches whatever you can |
 | `shell` | Always, isolated (Linux, busybox) | Only with your grant |
 | Good for | Browsing, long tasks, code you do not trust | Automating your own work on your files |
 
@@ -20,7 +20,8 @@ Or set `body: vm` or `body: host` in the definition.
 Each run starts a fresh VM with QEMU and your platform's hypervisor (WHPX on
 Windows, KVM on Linux, HVF on macOS), with:
 
-- **no network card**: nothing inside the VM reaches the network;
+- **no network card**: its only way out is the broker, and only to the
+  agent's allowed domains ([Network and secrets](network.md));
 - **only the workspace**: before each command your copy of the workspace goes
   into the VM, and after it the VM's copy comes back, deletions included;
 - **a throwaway life**: the VM is discarded at the end of the run; the

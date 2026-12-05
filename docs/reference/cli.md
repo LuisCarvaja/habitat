@@ -220,7 +220,7 @@ Usage: habitat key [OPTIONS]
 Options:
 ```
 
-## Bodies and permissions
+## Bodies, permissions and secrets
 
 ### `habitat bodies`
 
@@ -243,10 +243,11 @@ Arguments:
   <NAME>  Name of the agent
 
 Options:
-      --shell        Run programs in a shell, as you
-      --browser      Open pages in your browser (`browser.open`)
-      --read <DIR>   Read files in this folder. Repeat for several
-      --write <DIR>  Read and write files in this folder. Repeat for several
+      --shell          Run programs in a shell, as you
+      --browser        Open pages in your browser (`browser.open`)
+      --read <DIR>     Read files in this folder. Repeat for several
+      --write <DIR>    Read and write files in this folder. Repeat for several
+      --secret <NAME>  Let the broker use this secret from `habitat secret` in the agent's requests to the secret's domains. Repeat for several
 ```
 
 ### `habitat revoke`
@@ -260,8 +261,47 @@ Arguments:
   <NAME>  Name of the agent
 
 Options:
-      --shell        The shell permission
-      --browser      The browser permission
-      --read <DIR>   A folder given with --read
-      --write <DIR>  A folder given with --write
+      --shell          The shell permission
+      --browser        The browser permission
+      --read <DIR>     A folder given with --read
+      --write <DIR>    A folder given with --write
+      --secret <NAME>  A secret given with --secret
+```
+
+### `habitat secret set`
+
+```text
+Add or replace a secret, read from an environment variable when an agent runs
+
+Usage: habitat secret set [OPTIONS] --env <VAR> --domain <DOMAIN> <NAME>
+
+Arguments:
+  <NAME>  Name agents use, for example `github`
+
+Options:
+      --env <VAR>        Environment variable holding the value, for example `GITHUB_TOKEN`
+      --domain <DOMAIN>  Domain it may be sent to (and its subdomains). Repeat for several
+```
+
+### `habitat secret list`
+
+```text
+List secrets, whether their value is available now, and their domains
+
+Usage: habitat secret list [OPTIONS]
+
+Options:
+```
+
+### `habitat secret remove`
+
+```text
+Remove a secret from the registry
+
+Usage: habitat secret remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Name of the secret
+
+Options:
 ```

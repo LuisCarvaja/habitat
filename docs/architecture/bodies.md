@@ -104,8 +104,9 @@ in its own VM, started with QEMU:
   `SHA256SUMS`; nothing is used unless all files match. A `VERSION` file
   records the release; an image without one was built by hand and is never
   replaced.
-- **No network card** (`-nic none`). `web.fetch` still runs on the host,
-  where the domain list applies; the broker will be the only way out.
+- **No network card** (`-nic none`). With allowed domains or secrets, a
+  third serial port carries a tunnel to the broker, the VM's only way out
+  ([Broker](broker.md)).
 - **Only the workspace:** before each command the host workspace is copied
   into the VM, after it the VM's workspace is copied back, deletions
   included. File tools on the host and commands in the VM see the same files.
