@@ -103,10 +103,10 @@ fn deliver(
                     .unwrap_or_else(|e| e.into_inner())
                     .get(&id)
                     .and_then(|s| s.try_clone().ok());
-                if let Some(mut socket) = socket {
-                    if socket.write_all(&payload).is_err() {
-                        let _ = socket.shutdown(Shutdown::Both);
-                    }
+                if let Some(mut socket) = socket
+                    && socket.write_all(&payload).is_err()
+                {
+                    let _ = socket.shutdown(Shutdown::Both);
                 }
             }
             CLOSE => {

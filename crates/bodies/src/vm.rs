@@ -410,13 +410,12 @@ impl Body for VmBody {
     fn exec(&self, exec: &Exec) -> Result<ExecOutput, BodyError> {
         let mut guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let running = guard.as_mut().ok_or(BodyError::NotRunning)?;
-        if let Some(dir) = &exec.dir {
-            if !dir
+        if let Some(dir) = &exec.dir
+            && !dir
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
-            {
-                return Err(BodyError::OutsideWorkspace(dir.display().to_string()));
-            }
+        {
+            return Err(BodyError::OutsideWorkspace(dir.display().to_string()));
         }
         let tar = protocol::pack(&self.workspace)?;
         self.call(

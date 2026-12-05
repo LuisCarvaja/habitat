@@ -128,10 +128,10 @@ pub fn receive<T: for<'de> Deserialize<'de>>(
             return Ok(None);
         }
         let text = line.trim();
-        if text.starts_with('{') {
-            if let Ok(message) = serde_json::from_str(text) {
-                return Ok(Some(message));
-            }
+        if text.starts_with('{')
+            && let Ok(message) = serde_json::from_str(text)
+        {
+            return Ok(Some(message));
         }
     }
 }
