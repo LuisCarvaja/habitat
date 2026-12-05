@@ -832,6 +832,7 @@ name = "habitat-bodies"
 version = "0.0.1"
 dependencies = [
  "base64",
+ "habitat-broker",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -846,6 +847,10 @@ name = "habitat-broker"
 version = "0.0.1"
 dependencies = [
  "habitat-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

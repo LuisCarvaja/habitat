@@ -7,25 +7,47 @@
 
 use habitat_core::SecretRef;
 
+pub mod proxy;
+pub use proxy::{Proxy, ProxyConfig, Secret};
+
 /// Policy deciding which hosts an agent may reach.
 #[derive(Debug, Clone, Default)]
 pub struct EgressPolicy {
     allowed_hosts: Vec<String>,
+    any: bool,
 }
 
 impl EgressPolicy {
     /// Creates a policy that allows only the given hosts.
     pub fn allow(hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self {
-            allowed_hosts: hosts.into_iter().map(Into::into).collect(),
-        }
+        let allowed_hosts: Vec<String> = hosts.into_iter().map(Into::into).collect();
+        let any = allowed_hosts.iter().any(|h| h == "*");
+        Self { allowed_hosts, any }
+    }
+
+    /// Creates a policy that allows every host. Requests are still logged.
+    pub fn any() -> Self {
+        Self::allow(["*"])
+    }
+
+    /// Whether every host is allowed.
+    pub fn allows_any(&self) -> bool {
+        self.any
+    }
+
+    /// The hosts allowed, as given.
+    pub fn hosts(&self) -> &[String] {
+        &self.allowed_hosts
     }
 
     /// Returns true if the host is allowed, exactly or as a subdomain.
     pub fn permits(&self, host: &str) -> bool {
-        self.allowed_hosts
-            .iter()
-            .any(|allowed| host == allowed || host.ends_with(&format!(".{allowed}")))
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.any
+            || self
+                .allowed_hosts
+                .iter()
+                .any(|allowed| host == *allowed || host.ends_with(&format!(".{allowed}")))
     }
 }
 

@@ -10,6 +10,12 @@ authors.workspace = true
 
 [dependencies]
 habitat-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
