@@ -7,8 +7,14 @@
 //! which decides where it may go. So every byte leaving the VM passes the
 //! broker, and nothing inside the VM can reach the network any other way.
 //!
+//! The host can also open streams into the VM ([`HostMux::connect`]), only
+//! to addresses on the VM's own loopback: this is how Habitat reaches the
+//! browser running inside the VM.
+//!
 //! Frames: stream id (u32, big-endian), kind (u8: 1 open, 2 data, 3 close),
-//! length (u32), payload.
+//! length (u32), payload. An `open` from the host carries the address to
+//! reach inside the VM; its ids have the top bit set so the two sides never
+//! pick the same id.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -26,6 +32,10 @@ const CHUNK: usize = 16 * 1024;
 
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 type Streams = Arc<Mutex<HashMap<u32, TcpStream>>>;
+type Dial = Box<dyn Fn(&[u8]) -> std::io::Result<TcpStream> + Send>;
+
+/// Ids of streams the host opens.
+const HOST_IDS: u32 = 0x8000_0000;
 
 fn send(writer: &Writer, id: u32, kind: u8, payload: &[u8]) -> std::io::Result<()> {
     let mut frame = Vec::with_capacity(9 + payload.len());
@@ -72,31 +82,28 @@ fn pump(writer: Writer, streams: Streams, id: u32, mut socket: TcpStream) {
     let _ = streams.lock().map(|mut s| s.remove(&id));
 }
 
-/// Delivers frames from the other side to the local sockets. With `dial`,
-/// an `open` frame connects a new socket (the host side).
+/// Delivers frames from the other side to the local sockets. An `open`
+/// frame connects a new socket with `dial`, given the frame's payload.
 fn deliver(
     mut serial: impl Read,
     writer: Writer,
     streams: Streams,
-    dial: Option<&dyn Fn() -> std::io::Result<TcpStream>>,
+    dial: Dial,
 ) -> std::io::Result<()> {
     while let Some((id, kind, payload)) = receive(&mut serial)? {
         match kind {
-            OPEN => {
-                let Some(dial) = dial else { continue };
-                match dial() {
-                    Ok(socket) => {
-                        let reader = socket.try_clone()?;
-                        streams
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(id, socket);
-                        let (w, s) = (Arc::clone(&writer), Arc::clone(&streams));
-                        thread::spawn(move || pump(w, s, id, reader));
-                    }
-                    Err(_) => send(&writer, id, CLOSE, &[])?,
+            OPEN => match dial(&payload) {
+                Ok(socket) => {
+                    let reader = socket.try_clone()?;
+                    streams
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id, socket);
+                    let (w, s) = (Arc::clone(&writer), Arc::clone(&streams));
+                    thread::spawn(move || pump(w, s, id, reader));
                 }
-            }
+                Err(_) => send(&writer, id, CLOSE, &[])?,
+            },
             DATA => {
                 let socket = streams
                     .lock()
@@ -120,14 +127,53 @@ fn deliver(
     Ok(())
 }
 
-/// Host side: connects every stream from the VM to `127.0.0.1:target`.
-/// Runs until the serial connection closes.
-pub fn serve_host(serial: TcpStream, target: u16) -> std::io::Result<()> {
-    serial.set_nodelay(true)?;
-    let writer: Writer = Arc::new(Mutex::new(Box::new(serial.try_clone()?)));
-    let streams: Streams = Arc::default();
-    let dial = move || TcpStream::connect(("127.0.0.1", target));
-    deliver(serial, writer, streams, Some(&dial))
+/// The host side of the tunnel.
+pub struct HostMux {
+    writer: Writer,
+    streams: Streams,
+    next: Mutex<u32>,
+}
+
+impl HostMux {
+    /// Connects every stream the VM opens to `127.0.0.1:target` (the broker),
+    /// until the serial connection closes.
+    pub fn start(serial: TcpStream, target: u16) -> std::io::Result<Self> {
+        serial.set_nodelay(true)?;
+        let writer: Writer = Arc::new(Mutex::new(Box::new(serial.try_clone()?)));
+        let streams: Streams = Arc::default();
+        let dial: Dial = Box::new(move |_: &[u8]| TcpStream::connect(("127.0.0.1", target)));
+        {
+            let (w, s) = (Arc::clone(&writer), Arc::clone(&streams));
+            thread::spawn(move || deliver(serial, w, s, dial));
+        }
+        Ok(Self {
+            writer,
+            streams,
+            next: Mutex::new(HOST_IDS),
+        })
+    }
+
+    /// Opens a stream to `addr` on the VM's loopback, such as
+    /// `127.0.0.1:9222`, and returns a local socket connected to it.
+    pub fn connect(&self, addr: &str) -> std::io::Result<TcpStream> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let ours = TcpStream::connect(listener.local_addr()?)?;
+        let (theirs, _) = listener.accept()?;
+        let id = {
+            let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+            *next = next.wrapping_add(1) | HOST_IDS;
+            *next
+        };
+        let reader = theirs.try_clone()?;
+        self.streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, theirs);
+        send(&self.writer, id, OPEN, addr.as_bytes())?;
+        let (w, s) = (Arc::clone(&self.writer), Arc::clone(&self.streams));
+        thread::spawn(move || pump(w, s, id, reader));
+        Ok(ours)
+    }
 }
 
 /// Guest side: accepts connections on `listener` and sends each as a stream
@@ -141,7 +187,16 @@ pub fn serve_guest(
     let streams: Streams = Arc::default();
     {
         let (w, s) = (Arc::clone(&writer), Arc::clone(&streams));
-        thread::spawn(move || deliver(serial_in, w, s, None));
+        // The host may reach programs on the VM's loopback, nothing else.
+        let dial: Dial = Box::new(|payload: &[u8]| {
+            let addr = std::str::from_utf8(payload).unwrap_or("");
+            if addr.starts_with("127.0.0.1:") {
+                TcpStream::connect(addr)
+            } else {
+                Err(std::io::Error::other("only loopback addresses"))
+            }
+        });
+        thread::spawn(move || deliver(serial_in, w, s, dial));
     }
     let mut next: u32 = 1;
     for socket in listener.incoming() {
@@ -184,7 +239,7 @@ mod tests {
         let link_port = link.local_addr().unwrap().port();
         let guest_end = TcpStream::connect(("127.0.0.1", link_port)).unwrap();
         let (host_end, _) = link.accept().unwrap();
-        thread::spawn(move || serve_host(host_end, target));
+        let mux = HostMux::start(host_end, target).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let listen = listener.local_addr().unwrap().to_string();
@@ -206,5 +261,20 @@ mod tests {
         let mut answers: Vec<String> = clients.into_iter().map(|c| c.join().unwrap()).collect();
         answers.sort();
         assert_eq!(answers, ["HELLO 0", "HELLO 1", "HELLO 2"]);
+
+        // The host reaches a program on the guest's loopback.
+        let inside = TcpListener::bind("127.0.0.1:0").unwrap();
+        let inside_addr = inside.local_addr().unwrap().to_string();
+        thread::spawn(move || {
+            let (mut s, _) = inside.accept().unwrap();
+            let mut buf = [0u8; 64];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(&[b"inside: ", &buf[..n]].concat()).unwrap();
+        });
+        let mut c = mux.connect(&inside_addr).unwrap();
+        c.write_all(b"ping").unwrap();
+        let mut buf = [0u8; 64];
+        let n = c.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"inside: ping");
     }
 }

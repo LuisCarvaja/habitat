@@ -18,12 +18,13 @@
 //!
 //! See `docs/architecture/bodies.md`.
 
+pub mod cdp;
 mod detect;
 mod host;
 pub mod image;
 pub mod netmux;
 pub mod protocol;
-mod vm;
+pub mod vm;
 
 pub use detect::{Backend, BackendStatus, detect};
 pub use host::HostBody;

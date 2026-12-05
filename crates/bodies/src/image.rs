@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The image release this build of Habitat uses.
-pub const IMAGE_VERSION: &str = "image-v0.1.0";
+pub const IMAGE_VERSION: &str = "image-v0.2.0";
 
 /// Where releases are downloaded from.
 pub const RELEASES: &str = "https://github.com/habitat-ai-labs/habitat/releases/download";

@@ -65,6 +65,44 @@ fn serve(input: impl Read, mut output: impl Write, workspace: &Path) -> std::io:
     Ok(())
 }
 
+/// Starts Lightpanda as a CDP server on the loopback and waits until it
+/// accepts connections.
+fn start_browser(port: u16, proxy: Option<&str>) -> std::io::Result<()> {
+    let program = "/usr/local/bin/lightpanda";
+    if !Path::new(program).exists() {
+        return Err(std::io::Error::other(
+            "this VM image has no browser; use the full image (image-v0.2.0 or later)",
+        ));
+    }
+    let addr = format!("127.0.0.1:{port}");
+    if std::net::TcpStream::connect(&addr).is_ok() {
+        return Ok(());
+    }
+    let mut command = std::process::Command::new(program);
+    command.args(["serve", "--host", "127.0.0.1", "--port", &port.to_string()]);
+    if let Some(proxy) = proxy {
+        command.args(["--http-proxy", proxy]);
+    }
+    command
+        .env("LIGHTPANDA_DISABLE_TELEMETRY", "true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create("/tmp/lightpanda.log")?)
+        .spawn()?;
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(&addr).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(std::io::Error::other(format!(
+        "the browser did not start: {}",
+        std::fs::read_to_string("/tmp/lightpanda.log")
+            .unwrap_or_default()
+            .trim()
+    )))
+}
+
 /// Opens the serial port in raw mode and serves the proxy tunnel on it.
 fn start_network(port: &str, listen: &str) -> std::io::Result<()> {
     let status = std::process::Command::new("stty")
@@ -150,6 +188,14 @@ fn handle(body: &HostBody, workspace: &Path, request: Request) -> Response {
                 ..Response::default()
             },
             Err(e) => fail(format!("cannot start the network tunnel: {e}")),
+        },
+        Op::Browser { port, proxy } => match start_browser(port, proxy.as_deref()) {
+            Ok(()) => Response {
+                id,
+                ok: true,
+                ..Response::default()
+            },
+            Err(e) => fail(format!("cannot start the browser: {e}")),
         },
         Op::Get => match protocol::pack(workspace) {
             Ok(bytes) => Response {

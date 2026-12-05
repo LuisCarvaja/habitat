@@ -64,6 +64,15 @@ pub enum Op {
         /// Address to listen on, such as `127.0.0.1:3128`.
         listen: String,
     },
+    /// Starts the browser inside the VM as a CDP server on
+    /// `127.0.0.1:port`, using the network proxy when there is one.
+    Browser {
+        /// Port for the CDP server.
+        port: u16,
+        /// Proxy for its requests, such as `http://127.0.0.1:3128`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proxy: Option<String>,
+    },
     /// Powers the VM off.
     Shutdown,
 }

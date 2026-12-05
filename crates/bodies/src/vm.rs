@@ -117,7 +117,7 @@ impl VmConfig {
             kernel,
             initrd,
             accel: Accel::for_this_machine(),
-            memory_mib: 512,
+            memory_mib: 1024,
             cpus: 2,
             boot_timeout: Duration::from_secs(120),
             log_dir: log_dir.to_owned(),
@@ -146,6 +146,7 @@ struct Running {
     child: Child,
     reader: BufReader<TcpStream>,
     writer: TcpStream,
+    mux: Option<crate::netmux::HostMux>,
 }
 
 /// Runs the agent in its own VM.
@@ -312,6 +313,7 @@ impl VmBody {
             child,
             reader,
             writer,
+            mux: None,
         };
         if let (Some(broker), Some(net)) = (self.config.network, net_stream) {
             net.set_nonblocking(false)?;
@@ -323,7 +325,7 @@ impl VmBody {
                 },
                 Duration::from_secs(30),
             )?;
-            std::thread::spawn(move || crate::netmux::serve_host(net, broker));
+            running.mux = Some(crate::netmux::HostMux::start(net, broker)?);
         }
         Ok(running)
     }
@@ -353,7 +355,42 @@ impl VmBody {
     }
 }
 
+/// Where the browser inside the VM listens for CDP.
+pub const BROWSER_PORT: u16 = 9222;
+
 impl VmBody {
+    /// Starts the browser inside the VM (Lightpanda, in the full image) as a
+    /// CDP server on [`BROWSER_PORT`]. With network, its requests go through
+    /// the broker like everything else.
+    pub fn start_browser(&self) -> Result<(), BodyError> {
+        let mut guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let running = guard.as_mut().ok_or(BodyError::NotRunning)?;
+        let proxy = running
+            .mux
+            .is_some()
+            .then(|| format!("http://{}", crate::netmux::GUEST_PROXY));
+        self.call(
+            running,
+            Op::Browser {
+                port: BROWSER_PORT,
+                proxy,
+            },
+            Duration::from_secs(60),
+        )?;
+        Ok(())
+    }
+
+    /// A local socket connected to `addr` on the VM's loopback, such as the
+    /// browser's CDP server.
+    pub fn connect_inside(&self, addr: &str) -> Result<TcpStream, BodyError> {
+        let guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let running = guard.as_ref().ok_or(BodyError::NotRunning)?;
+        let mux = running.mux.as_ref().ok_or_else(|| {
+            BodyError::Unavailable("the VM has no tunnel: start it with network".into())
+        })?;
+        Ok(mux.connect(addr)?)
+    }
+
     /// The environment for a command: with network, the proxy variables
     /// most tools read.
     fn env(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
@@ -499,7 +536,7 @@ mod tests {
             kernel: dir.join("vmlinuz"),
             initrd: dir.join("initramfs.cpio.gz"),
             accel: Accel::Whpx,
-            memory_mib: 512,
+            memory_mib: 1024,
             cpus: 2,
             boot_timeout: Duration::from_secs(5),
             log_dir: dir.to_owned(),
@@ -568,6 +605,16 @@ mod tests {
             !workspace.join("from-host.txt").exists(),
             "deletes come back too"
         );
+        let tools = body
+            .exec(
+                &body.shell("python3 -c 'print(6*7)' && git --version && curl --version | head -1"),
+            )
+            .unwrap();
+        let tools = String::from_utf8_lossy(&tools.stdout);
+        assert!(
+            tools.contains("42") && tools.contains("git version") && tools.contains("curl"),
+            "{tools}"
+        );
         let net = body.exec(&body.shell("ls /sys/class/net")).unwrap();
         assert_eq!(
             String::from_utf8_lossy(&net.stdout).trim(),
@@ -606,11 +653,11 @@ mod tests {
         let mut body = VmBody::new(config, dir.path().join("ws"));
         body.start().unwrap();
         let ok = body
-            .exec(&body.shell(&format!("wget -q -O - http://127.0.0.1:{site_port}/")))
+            .exec(&body.shell(&format!("curl -s http://127.0.0.1:{site_port}/")))
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&ok.stdout), "hello agent", "{ok:?}");
         let blocked = body
-            .exec(&body.shell("wget -q -O - http://example.com/ 2>&1; echo exit=$?"))
+            .exec(&body.shell("curl -sf http://example.com/ 2>&1; echo exit=$?"))
             .unwrap();
         let text = String::from_utf8_lossy(&blocked.stdout);
         assert!(!text.contains("exit=0"), "{text}");
@@ -620,5 +667,63 @@ mod tests {
             logged.contains("\"host\":\"example.com\"") && logged.contains("\"allowed\":false"),
             "{logged}"
         );
+    }
+
+    /// Drives Lightpanda inside a real VM. Needs an image built with
+    /// LIGHTPANDA set, in HABITAT_TEST_VM_IMAGES, and HABITAT_TEST_BROWSER=1.
+    #[test]
+    #[ignore = "boots a VM with a browser; see the doc comment"]
+    fn a_real_vm_runs_a_browser_through_the_broker() {
+        use std::io::{Read, Write};
+        if std::env::var("HABITAT_TEST_BROWSER").is_err() {
+            eprintln!("skipped: HABITAT_TEST_BROWSER is not set");
+            return;
+        }
+        let images = PathBuf::from(std::env::var("HABITAT_TEST_VM_IMAGES").unwrap());
+        let site = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site_port = site.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in site.incoming() {
+                let mut s = s.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let page = "<html><head><title>Static</title></head><body><p id=x>before</p>\
+                    <script>document.title='Rendered by JS';document.getElementById('x').textContent='after';</script></body></html>";
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    page.len()
+                );
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = habitat_broker::Proxy::start(habitat_broker::ProxyConfig::new(
+            habitat_broker::EgressPolicy::allow(["127.0.0.1"]),
+        ))
+        .unwrap();
+        let mut config = VmConfig::find(&images, dir.path()).unwrap();
+        config.boot_timeout = Duration::from_secs(300);
+        config.network = Some(proxy.port());
+        let mut body = VmBody::new(config, dir.path().join("ws"));
+        body.start().unwrap();
+        body.start_browser().unwrap();
+        let stream = body
+            .connect_inside(&format!("127.0.0.1:{BROWSER_PORT}"))
+            .unwrap();
+        let mut cdp =
+            crate::cdp::Cdp::connect(&format!("ws://127.0.0.1:{BROWSER_PORT}/"), stream).unwrap();
+        cdp.open_page().unwrap();
+        cdp.navigate(
+            &format!("http://127.0.0.1:{site_port}/"),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(cdp.eval("document.title").unwrap(), "Rendered by JS");
+        assert_eq!(
+            cdp.eval("document.getElementById('x').textContent")
+                .unwrap(),
+            "after"
+        );
+        body.stop().unwrap();
     }
 }
