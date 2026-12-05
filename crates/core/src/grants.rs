@@ -38,6 +38,12 @@ pub enum Permission {
         /// Absolute folder.
         path: PathBuf,
     },
+    /// Have the broker use a secret from this machine's registry in its
+    /// requests, on the secret's own domains. The agent never sees the value.
+    Secret {
+        /// Name in the registry.
+        name: String,
+    },
 }
 
 impl fmt::Display for Permission {
@@ -47,6 +53,7 @@ impl fmt::Display for Permission {
             Permission::Browser => write!(f, "browser"),
             Permission::Read { path } => write!(f, "read:{}", path.display()),
             Permission::Write { path } => write!(f, "write:{}", path.display()),
+            Permission::Secret { name } => write!(f, "secret:{name}"),
         }
     }
 }
@@ -185,6 +192,17 @@ impl Grants {
         self.of(agent_id)
             .iter()
             .any(|g| &g.permission == permission)
+    }
+
+    /// The secrets the agent was granted, by name.
+    pub fn secrets_of(&self, agent_id: &str) -> Vec<String> {
+        self.of(agent_id)
+            .iter()
+            .filter_map(|g| match &g.permission {
+                Permission::Secret { name } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the agent may read (or, with `write`, change) `path`, through

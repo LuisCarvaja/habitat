@@ -176,6 +176,7 @@ pub mod definition;
 pub mod grants;
 pub mod history;
 pub mod keys;
+pub mod secrets;
 pub mod when;
 
 #[cfg(test)]
