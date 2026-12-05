@@ -53,6 +53,8 @@ pub struct AgentDefinition {
     /// The browser it drives: `lightpanda` (inside its VM) or
     /// `cdp:ws(s)://...` (any CDP endpoint).
     pub browser: Option<String>,
+    /// Memory for its VM in MiB (frontmatter key `memory`).
+    pub memory_mib: Option<u32>,
     /// Where it runs: `host` or `vm` (frontmatter key `body`).
     pub runs_in: Option<String>,
     /// Summarize older steps past this many tokens.
@@ -79,6 +81,7 @@ pub const KEYS: &[&str] = &[
     "reasoning",
     "body",
     "browser",
+    "memory",
     "compact_at",
     "context_window",
     "max_steps",
@@ -141,6 +144,15 @@ impl AgentDefinition {
                         return Err(bad("expected `lightpanda` or `cdp:wss://...`"));
                     }
                     def.browser = Some(browser);
+                }
+                "memory" => {
+                    def.memory_mib = Some(
+                        text()?
+                            .trim_end_matches("MiB")
+                            .trim()
+                            .parse()
+                            .map_err(|_| bad("expected MiB, for example `memory: 1024`"))?,
+                    )
                 }
                 "body" => {
                     let kind = text()?;
@@ -298,6 +310,7 @@ mod tests {
         tools: [web.fetch, \"file.write\"]\n\
         allow_domains:\n  - news.ycombinator.com\n  - '*'\n\
         reasoning: medium\n\
+        memory: 1536\n\
         ---\n\
         # Role\nYou are a tech news analyst.\n";
 
@@ -315,6 +328,7 @@ mod tests {
         );
         assert_eq!(def.budget_usd, Some(1.5));
         assert_eq!(def.ttl_days, Some(7));
+        assert_eq!(def.memory_mib, Some(1536));
         assert_eq!(
             def.tools,
             Some(vec!["web.fetch".into(), "file.write".into()])

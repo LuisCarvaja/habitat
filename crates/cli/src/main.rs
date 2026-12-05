@@ -114,6 +114,10 @@ enum Command {
         /// are filled from granted secrets). Defaults to the definition's.
         #[arg(long, value_name = "BROWSER")]
         browser: Option<String>,
+        /// Memory for its VM, in MiB. Defaults to the definition's `memory`,
+        /// else 768, or 1024 with `browser: lightpanda`.
+        #[arg(long, value_name = "MIB")]
+        memory: Option<u32>,
         /// Model to think with, for this run: `anthropic/<model>`, `openai/<model>`,
         /// `openrouter/<vendor>/<model>`, `fireworks/<model>` or `ollama/<model>`.
         /// Defaults to the agent's own mind. With --demo, it writes the summary in step 5.
@@ -620,6 +624,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             delay_ms,
             body,
             browser,
+            memory,
             ..
         } => {
             if !demo {
@@ -635,6 +640,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                         reasoning,
                         body,
                         browser,
+                        memory,
                     },
                     allow_domains,
                 );
@@ -1046,6 +1052,7 @@ struct RunLimits {
     reasoning: Option<String>,
     body: Option<String>,
     browser: Option<String>,
+    memory: Option<u32>,
 }
 
 /// Runs the agent loop with a real mind and the built-in tools.
@@ -1177,6 +1184,25 @@ fn run_agent(
     if wants_lightpanda && kind != "vm" {
         return Err("`browser: lightpanda` runs inside the agent's VM; use --body vm, or a `cdp:` browser on the host".into());
     }
+    let memory = limits.memory.or(definition.memory_mib);
+    if memory.is_some() && kind != "vm" {
+        return Err("memory is set for the agent's VM; on the host it uses this computer's memory. Use --body vm, or leave memory unset".into());
+    }
+    let memory_mib = memory.unwrap_or(if wants_lightpanda {
+        habitat_bodies::vm::BROWSER_MEMORY_MIB
+    } else {
+        habitat_bodies::vm::DEFAULT_MEMORY_MIB
+    });
+    if !(habitat_bodies::vm::MIN_MEMORY_MIB..=habitat_bodies::vm::MAX_MEMORY_MIB)
+        .contains(&memory_mib)
+    {
+        return Err(format!(
+            "memory must be from {} to {} MiB",
+            habitat_bodies::vm::MIN_MEMORY_MIB,
+            habitat_bodies::vm::MAX_MEMORY_MIB
+        )
+        .into());
+    }
     let _proxy: Option<habitat_broker::Proxy>;
     let mut browser_source: Option<habitat_runtime::browser::BrowserSource> = None;
     let mut browser_egress: Option<EgressPolicy> = None;
@@ -1257,6 +1283,7 @@ fn run_agent(
         })?;
         let mut config = config;
         config.network = _proxy.as_ref().map(habitat_broker::Proxy::port);
+        config.memory_mib = memory_mib;
         println!(
             "Starting a VM ({}, {} MiB, {})...",
             config.accel.name(),
@@ -1509,7 +1536,7 @@ fn print_event(event: AgentEvent<'_>) {
                 .map(|c| format!(" (${c:.4})"))
                 .unwrap_or_default();
             println!(
-                "  step {step:<3} {:<12} {:<9} {}{next}{cost}",
+                "  step {step:<3} {:<16} {:<9} {}{next}{cost}",
                 "think",
                 how(outcome),
                 clip(thought, 60)
@@ -1521,8 +1548,9 @@ fn print_event(event: AgentEvent<'_>) {
             outcome,
         } => {
             let value = outcome.value();
-            let detail = if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
-                format!("error: {}", clip(error, 70))
+            let error = value.get("error").and_then(|e| e.as_str());
+            let detail = if let Some(error) = error {
+                clip(error, 70)
             } else if let Some(command) = call.input.get("command").and_then(|c| c.as_str()) {
                 // shell: what ran and how it ended.
                 let code = value
@@ -1537,11 +1565,13 @@ fn print_event(event: AgentEvent<'_>) {
                     .map(|d| clip(d, 70))
                     .unwrap_or_default()
             };
-            println!(
-                "  step {step:<3} {:<12} {:<9} {detail}",
-                call.name,
-                how(outcome)
-            );
+            // A tool that answered with an error did run, but what matters
+            // to the reader is that it did not do what was asked.
+            let how = match (outcome, error) {
+                (Outcome::Executed(_), Some(_)) => "failed",
+                _ => how(outcome),
+            };
+            println!("  step {step:<3} {:<16} {how:<9} {detail}", call.name);
         }
     }
 }
@@ -1713,6 +1743,7 @@ fn daemon_tick(root: &std::path::Path) {
             reasoning: None,
             body: None,
             browser: None,
+            memory: None,
         };
         match run_agent(root, &name, None, None, None, limits, Vec::new()) {
             Ok(code) if code == ExitCode::SUCCESS => {
@@ -2090,6 +2121,7 @@ mod tests {
                 reasoning: None,
                 body: None,
                 browser: None,
+                memory: None,
             },
             Vec::new(),
         )
@@ -2212,6 +2244,7 @@ mod tests {
             reasoning: None,
             body: None,
             browser: None,
+            memory: None,
         };
         let err = run_agent(&root, "solo", None, None, None, limits, Vec::new()).unwrap_err();
         assert!(err.to_string().contains("already running"), "{err}");

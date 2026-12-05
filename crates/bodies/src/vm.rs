@@ -117,7 +117,7 @@ impl VmConfig {
             kernel,
             initrd,
             accel: Accel::for_this_machine(),
-            memory_mib: 1024,
+            memory_mib: DEFAULT_MEMORY_MIB,
             cpus: 2,
             boot_timeout: Duration::from_secs(120),
             log_dir: log_dir.to_owned(),
@@ -358,6 +358,17 @@ impl VmBody {
 /// Where the browser inside the VM listens for CDP.
 pub const BROWSER_PORT: u16 = 9222;
 
+/// Memory for a VM, in MiB, when the agent sets none. The image is unpacked
+/// into memory at boot (about 250 MiB, next to its 90 MiB compressed copy),
+/// so less than this does not boot.
+pub const DEFAULT_MEMORY_MIB: u32 = 768;
+/// Memory for a VM that runs a browser: pages with a lot of JavaScript need it.
+pub const BROWSER_MEMORY_MIB: u32 = 1024;
+/// The least memory a VM may have: the image must fit.
+pub const MIN_MEMORY_MIB: u32 = 768;
+/// A sanity limit, so a typo does not ask for a terabyte.
+pub const MAX_MEMORY_MIB: u32 = 65536;
+
 impl VmBody {
     /// Starts the browser inside the VM (Lightpanda, in the full image) as a
     /// CDP server on [`BROWSER_PORT`]. With network, its requests go through
@@ -583,6 +594,8 @@ mod tests {
         std::fs::write(workspace.join("from-host.txt"), "hello vm").unwrap();
         let mut config = VmConfig::find(&images, dir.path()).unwrap();
         config.boot_timeout = Duration::from_secs(300);
+        // The smallest VM Habitat allows must still boot the image and run Python.
+        config.memory_mib = MIN_MEMORY_MIB;
         let mut body = VmBody::new(config, &workspace);
         body.start().unwrap();
         let out = body
@@ -703,6 +716,7 @@ mod tests {
         .unwrap();
         let mut config = VmConfig::find(&images, dir.path()).unwrap();
         config.boot_timeout = Duration::from_secs(300);
+        config.memory_mib = BROWSER_MEMORY_MIB;
         config.network = Some(proxy.port());
         let mut body = VmBody::new(config, dir.path().join("ws"));
         body.start().unwrap();
