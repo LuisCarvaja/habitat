@@ -979,11 +979,14 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                     .map(|v| v.trim().to_owned())
                     .unwrap_or_else(|_| "built by hand".into());
                 println!("image  ready      {} ({version})", images.display());
-                match habitat_bodies::vm::find_guest() {
-                    Some(guest) if has("rootfs.img") => {
+                match (habitat_bodies::vm::find_guest(), has("rootfs.img")) {
+                    (Some(guest), true) => {
                         println!("guest  this build {}", guest.display())
                     }
-                    _ => println!("guest  the image's"),
+                    (Some(_), false) => println!(
+                        "guest  the image's: this image is too old to take Habitat's own; the next download will"
+                    ),
+                    (None, _) => println!("guest  the image's"),
                 }
             } else {
                 println!(

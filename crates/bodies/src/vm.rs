@@ -74,7 +74,8 @@ impl Accel {
 
 /// The `habitat-guest` built with this Habitat, to put in VMs so the two
 /// always match: `HABITAT_GUEST` if set; else `habitat-guest` next to this
-/// program (where installers put it); else, in a source checkout, the newest
+/// program or in `../lib/habitat` from it (where installers put it); else,
+/// in a source checkout, the newest
 /// `x86_64-unknown-linux-musl` build in its `target` folder. Only Linux
 /// programs are taken. `None` means the image's own guest is used.
 pub fn find_guest() -> Option<PathBuf> {
@@ -84,9 +85,12 @@ pub fn find_guest() -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    let installed = dir.join("habitat-guest");
-    if is_linux_program(&installed) {
-        return Some(installed);
+    let installed = [
+        dir.join("habitat-guest"),
+        dir.join("../lib/habitat/habitat-guest"),
+    ];
+    if let Some(found) = installed.into_iter().find(|p| is_linux_program(p)) {
+        return Some(found);
     }
     dir.ancestors()
         .take(4)
