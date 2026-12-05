@@ -18,9 +18,11 @@
 //!
 //! See `docs/architecture/bodies.md`.
 
+#[cfg(feature = "net")]
 pub mod cdp;
 mod detect;
 mod host;
+#[cfg(feature = "net")]
 pub mod image;
 pub mod netmux;
 pub mod protocol;
