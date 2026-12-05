@@ -52,6 +52,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/image-v')
         uses: softprops/action-gh-release@v2
         with:
+          # The latest release is the CLI's: the install scripts download it.
+          make_latest: false
           files: |
             out/vmlinuz
             out/boot.cpio.gz

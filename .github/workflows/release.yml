@@ -1,0 +1,110 @@
+name: Release
+
+# Builds `habitat` for each platform, with the Linux `habitat-guest` VMs run
+# next to it, and publishes them as a GitHub release. Push a tag such as
+# `v0.1.0`, matching the version in Cargo.toml. The install scripts
+# (docs/install.sh, docs/install.ps1) download from the latest release.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  guest:
+    name: Guest (Linux, static)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --release -p habitat-guest --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest
+          path: target/x86_64-unknown-linux-musl/release/habitat-guest
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: guest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release -p habitat-ai --target ${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest
+          path: guest
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "habitat-${{ matrix.target }}"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/habitat.exe, guest/habitat-guest, LICENSE, README.md $dir
+          Compress-Archive -Path "$dir/*" -DestinationPath "$dir.zip"
+      - name: Package (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          dir="habitat-${{ matrix.target }}"
+          mkdir -p "$dir"
+          cp target/${{ matrix.target }}/release/habitat guest/habitat-guest LICENSE README.md "$dir"
+          chmod 755 "$dir/habitat" "$dir/habitat-guest"
+          tar -czf "$dir.tar.gz" -C "$dir" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: habitat-${{ matrix.target }}
+          path: habitat-${{ matrix.target }}.*
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: habitat-*
+          merge-multiple: true
+          path: dist
+      - run: cd dist && sha256sum habitat-* > SHA256SUMS && cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          make_latest: true
+          body: |
+            Install or update:
+
+            ```powershell
+            irm https://habitat-ai-labs.github.io/habitat/install.ps1 | iex   # Windows
+            ```
+
+            ```bash
+            curl -fsSL https://habitat-ai-labs.github.io/habitat/install.sh | sh   # macOS, Linux
+            ```
+
+            Each archive holds `habitat` and `habitat-guest`, the program Habitat puts in
+            every VM it starts. Checksums are in SHA256SUMS.
