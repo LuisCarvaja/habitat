@@ -54,6 +54,7 @@ Arguments:
 Options:
       --body <BODY>            Where it runs: `vm` (its own VM: no network card, sees only its workspace) or `host` (on this computer, as you, with your grants). Defaults to the definition's `body`, else `vm` [possible values: host, vm]
       --browser <BROWSER>      The browser it drives: `lightpanda` (inside its VM) or `cdp:wss://...` (any CDP endpoint; `{{secret:NAME}}` placeholders are filled from granted secrets). Defaults to the definition's
+      --memory <MIB>           Memory for its VM, in MiB. Defaults to the definition's `memory`, else 768, or 1024 with `browser: lightpanda`
       --mind <MIND>            Model to think with, for this run: `anthropic/<model>`, `openai/<model>`, `openrouter/<vendor>/<model>`, `fireworks/<model>` or `ollama/<model>`. Defaults to the agent's own mind. With --demo, it writes the summary in step 5
       --max-steps <STEP>       Stop after this step number, counting steps already in the log (default 60)
       --reasoning <EFFORT>     Ask the mind to reason with this effort before each answer. Supported by OpenRouter and OpenAI-style providers [possible values: none, minimal, low, medium, high, xhigh, max]

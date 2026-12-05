@@ -27,6 +27,12 @@ Windows, KVM on Linux, HVF on macOS), with:
 - **a throwaway life**: the VM is discarded at the end of the run; the
   history and the workspace remain.
 
+It borrows memory from your computer while it runs: 768 MiB, or 1024 MiB
+with the Lightpanda browser. Set more for heavy work with `memory: 2048` in
+the definition or `--memory 2048` for one run. Less than 768 MiB is refused:
+the system image is unpacked into memory when the VM boots, and it would not
+fit.
+
 The agent is told where it runs, so it knows it has a Linux shell without
 network. If the VM does not start, read `vm-qemu.log` and `vm-console.log`
 in the agent's folder. `habitat bodies` shows what your machine can use and
