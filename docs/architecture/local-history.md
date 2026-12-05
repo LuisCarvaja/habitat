@@ -1,7 +1,7 @@
 # Local history
 
 This document explains how an agent's history is stored on a local disk today.
-Code: [`crates/core/src/history.rs`](https://github.com/LuisCarvaja/habitat/blob/main/crates/core/src/history.rs).
+Code: [`crates/core/src/history.rs`](https://github.com/habitat-ai-labs/habitat/blob/main/crates/core/src/history.rs).
 Format contract: [spec/history-v0.md](../spec/history-v0.md).
 
 ## Why the history matters

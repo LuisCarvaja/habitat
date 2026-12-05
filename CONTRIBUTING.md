@@ -5,7 +5,7 @@ contributions right now are **feedback on the design** and **real use cases**.
 
 ## Ways to help
 
-- **Tell us how you run agents today.** Open a [use case discussion](https://github.com/LuisCarvaja/habitat/discussions).
+- **Tell us how you run agents today.** Open a [use case discussion](https://github.com/habitat-ai-labs/habitat/discussions).
 - **Review the history format.** Comment on [docs/spec/history-v0.md](docs/spec/history-v0.md) through an issue or a pull request.
 - **Request an integration.** Use the "Integration request" issue template.
 - **Report bugs** once there is something to run.
@@ -16,7 +16,7 @@ contributions right now are **feedback on the design** and **real use cases**.
 You need Rust (stable, 1.85 or newer).
 
 ```bash
-git clone https://github.com/LuisCarvaja/habitat
+git clone https://github.com/habitat-ai-labs/habitat
 cd habitat
 cargo build
 cargo test

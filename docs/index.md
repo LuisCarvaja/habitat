@@ -28,4 +28,4 @@ habitat move hn-digest --to hn.habitat   # encrypted; import it on another machi
 !!! warning "Developer preview"
     Habitat is under active development. Commands and formats may still change
     before v0.1. See what is built and what is next in the
-    [roadmap](https://github.com/LuisCarvaja/habitat#roadmap-to-v01-developer-preview).
+    [roadmap](https://github.com/habitat-ai-labs/habitat#roadmap-to-v01-developer-preview).

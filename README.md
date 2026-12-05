@@ -29,7 +29,7 @@ Because the history lives apart from the body, an agent can:
 
 ## What it looks like
 
-Documentation: **https://luiscarvaja.github.io/habitat/** (sources in [docs/](docs/)).
+Documentation: **https://habitat-ai-labs.github.io/habitat/** (sources in [docs/](docs/)).
 
 You write the agent in Markdown: the settings Habitat enforces in the
 frontmatter, your prompt in the body. Habitat runs it.

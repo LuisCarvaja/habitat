@@ -3,8 +3,8 @@
 The broker is the only way out of an agent's VM. It is an HTTP proxy that
 runs on the host, checks every destination against the agent's allowed
 domains, fills secrets into requests without the agent seeing them, and logs
-every request. Code: [`crates/broker`](https://github.com/LuisCarvaja/habitat/tree/main/crates/broker)
-and [`netmux.rs`](https://github.com/LuisCarvaja/habitat/blob/main/crates/bodies/src/netmux.rs).
+every request. Code: [`crates/broker`](https://github.com/habitat-ai-labs/habitat/tree/main/crates/broker)
+and [`netmux.rs`](https://github.com/habitat-ai-labs/habitat/blob/main/crates/bodies/src/netmux.rs).
 Decision: [0011](../decisions/0011-broker.md).
 
 ## How traffic leaves the VM

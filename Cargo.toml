@@ -24,7 +24,7 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
-repository = "https://github.com/LuisCarvaja/habitat"
+repository = "https://github.com/habitat-ai-labs/habitat"
 authors = ["Habitat AI contributors"]
 
 [workspace.dependencies]

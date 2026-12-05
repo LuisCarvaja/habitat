@@ -1,7 +1,7 @@
 # Bodies
 
 A body is where an agent executes. Bodies are disposable; the history is the
-agent. Code: [`crates/bodies`](https://github.com/LuisCarvaja/habitat/tree/main/crates/bodies). Decision:
+agent. Code: [`crates/bodies`](https://github.com/habitat-ai-labs/habitat/tree/main/crates/bodies). Decision:
 [0010](../decisions/0010-bodies.md).
 
 ## Two kinds
@@ -96,9 +96,9 @@ Not yet:
 in its own VM, started with QEMU:
 
 - **Image:** a Linux kernel and an initramfs with busybox and
-  `habitat-guest` ([`crates/guest`](https://github.com/LuisCarvaja/habitat/tree/main/crates/guest)), in
+  `habitat-guest` ([`crates/guest`](https://github.com/habitat-ai-labs/habitat/tree/main/crates/guest)), in
   `images/x86_64` in the Habitat home. The `VM image` workflow builds it with
-  [`images/build.sh`](https://github.com/LuisCarvaja/habitat/blob/main/images/build.sh), boots it once as a test and
+  [`images/build.sh`](https://github.com/habitat-ai-labs/habitat/blob/main/images/build.sh), boots it once as a test and
   publishes it as release assets under an `image-v*` tag. Habitat downloads
   that release on the first VM run and checks every file against
   `SHA256SUMS`; nothing is used unless all files match. A `VERSION` file
@@ -113,7 +113,7 @@ in its own VM, started with QEMU:
 - **Protocol:** `habitat-guest` reads one JSON request per line on the second
   serial port and answers with one line (`ping`, `exec`, `put`, `get`,
   `shutdown`); bytes travel as base64 and the workspace as tar
-  ([`protocol.rs`](https://github.com/LuisCarvaja/habitat/blob/main/crates/bodies/src/protocol.rs)). The first serial
+  ([`protocol.rs`](https://github.com/habitat-ai-labs/habitat/blob/main/crates/bodies/src/protocol.rs)). The first serial
   port is the kernel console, written to `vm-console.log` in the agent's
   folder, next to `vm-qemu.log`.
 - **Accelerator:** WHPX on Windows, KVM on Linux, HVF on macOS; on Linux

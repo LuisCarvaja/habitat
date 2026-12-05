@@ -150,7 +150,7 @@ impl Tool for WebFetch {
             .get(url)
             .header(
                 "user-agent",
-                "HabitatAI/0.0 (+https://github.com/LuisCarvaja/habitat)",
+                "HabitatAI/0.0 (+https://github.com/habitat-ai-labs/habitat)",
             )
             .call()
             .map_err(|e| format!("cannot fetch {url}: {e}"))?;

@@ -12,5 +12,5 @@
 | It is asleep | `habitat wake NAME` |
 | `not allowed: ... permission` | Grant it with `habitat grant`, or run in a VM |
 
-Still stuck? [Open an issue](https://github.com/LuisCarvaja/habitat/issues)
+Still stuck? [Open an issue](https://github.com/habitat-ai-labs/habitat/issues)
 with the command, its output and `habitat --version`.

@@ -1,8 +1,8 @@
 site_name: Habitat
 site_description: An open-source runtime for agents that outlive their machines.
-site_url: https://luiscarvaja.github.io/habitat/
-repo_url: https://github.com/LuisCarvaja/habitat
-repo_name: LuisCarvaja/habitat
+site_url: https://habitat-ai-labs.github.io/habitat/
+repo_url: https://github.com/habitat-ai-labs/habitat
+repo_name: habitat-ai-labs/habitat
 edit_uri: edit/main/docs/
 copyright: Habitat AI contributors, Apache-2.0
 
@@ -60,6 +60,7 @@ nav:
       - "Bodies: VM or host": guides/bodies.md
       - Lifecycle: guides/lifecycle.md
       - Moving agents: guides/moving.md
+      - Network and secrets: guides/network.md
       - Troubleshooting: troubleshooting.md
   - Reference:
       - Commands: reference/cli.md
@@ -75,6 +76,7 @@ nav:
       - Memory: architecture/memory.md
       - Lifecycle: architecture/lifecycle.md
       - Bodies: architecture/bodies.md
+      - Broker: architecture/broker.md
   - Decisions:
       - How we decide: decisions/README.md
       - "0001 Rust": decisions/0001-rust.md
@@ -87,6 +89,7 @@ nav:
       - "0008 Lifecycle": decisions/0008-lifecycle.md
       - "0009 Bundle encryption": decisions/0009-bundle-encryption.md
       - "0010 Bodies": decisions/0010-bodies.md
+      - "0011 Broker": decisions/0011-broker.md
 
 validation:
   nav:

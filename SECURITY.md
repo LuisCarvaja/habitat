@@ -6,7 +6,7 @@ take security reports seriously.
 ## Reporting a vulnerability
 
 **Do not open a public issue.** Report vulnerabilities privately through
-[GitHub Security Advisories](https://github.com/LuisCarvaja/habitat/security/advisories/new).
+[GitHub Security Advisories](https://github.com/habitat-ai-labs/habitat/security/advisories/new).
 
 Please include:
 

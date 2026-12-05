@@ -18,7 +18,7 @@ use std::time::Duration;
 pub const IMAGE_VERSION: &str = "image-v0.1.0";
 
 /// Where releases are downloaded from.
-pub const RELEASES: &str = "https://github.com/LuisCarvaja/habitat/releases/download";
+pub const RELEASES: &str = "https://github.com/habitat-ai-labs/habitat/releases/download";
 
 const FILES: [&str; 2] = ["vmlinuz", "initramfs.cpio.gz"];
 const MAX_BYTES: u64 = 256 * 1024 * 1024;

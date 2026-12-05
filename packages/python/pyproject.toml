@@ -12,8 +12,8 @@ requires-python = ">=3.10"
 keywords = ["ai", "agents", "microvm", "sandbox", "runtime"]
 
 [project.urls]
-Homepage = "https://github.com/LuisCarvaja/habitat"
-Issues = "https://github.com/LuisCarvaja/habitat/issues"
+Homepage = "https://github.com/habitat-ai-labs/habitat"
+Issues = "https://github.com/habitat-ai-labs/habitat/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/habitat_ai"]

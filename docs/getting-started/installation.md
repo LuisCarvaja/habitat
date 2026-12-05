@@ -8,7 +8,7 @@ Windows will follow.
 You need [Rust](https://rustup.rs) and Git.
 
 ```bash
-git clone https://github.com/LuisCarvaja/habitat
+git clone https://github.com/habitat-ai-labs/habitat
 cd habitat
 cargo run -q -- --help
 ```

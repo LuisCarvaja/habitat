@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Questions and use cases
-    url: https://github.com/LuisCarvaja/habitat/discussions
+    url: https://github.com/habitat-ai-labs/habitat/discussions
     about: Ask questions and tell us how you run agents today.
   - name: Report a security vulnerability
-    url: https://github.com/LuisCarvaja/habitat/security/advisories/new
+    url: https://github.com/habitat-ai-labs/habitat/security/advisories/new
     about: Please report security issues privately, not as public issues.

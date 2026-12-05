@@ -3,12 +3,12 @@
   "version": "0.0.1",
   "description": "Habitat AI: an open-source runtime for agents that outlive their machines. Pre-alpha placeholder.",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/LuisCarvaja/habitat",
+  "homepage": "https://github.com/habitat-ai-labs/habitat",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LuisCarvaja/habitat.git"
+    "url": "git+https://github.com/habitat-ai-labs/habitat.git"
   },
-  "bugs": "https://github.com/LuisCarvaja/habitat/issues",
+  "bugs": "https://github.com/habitat-ai-labs/habitat/issues",
   "keywords": ["ai", "agents", "microvm", "sandbox", "runtime"],
   "bin": {
     "habitat": "bin/habitat.js"
