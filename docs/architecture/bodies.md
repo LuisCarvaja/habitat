@@ -66,7 +66,7 @@ habitat status pa                # Grants: browser, read:..., shell, write:...
 | Tool | Grant | What it does |
 | --- | --- | --- |
 | `shell` | `shell` | Runs a command line (`cmd /C` on Windows, `sh -c` elsewhere) in the workspace, as the owner. 120 s by default, 600 s at most; returns exit code, stdout and stderr |
-| `browser.open` | `browser` | Opens an http(s) page in the owner's default browser. Respects the agent's domain list. Does not read the page back |
+| `browser.show` | `browser` | Opens an http(s) page in the owner's default browser. Respects the agent's domain list. Does not read the page back |
 | `file.read` | `read:DIR` or `write:DIR` | Also accepts absolute paths inside granted folders |
 | `file.write` | `write:DIR` | Also accepts absolute paths inside folders granted for writing |
 
@@ -95,7 +95,8 @@ Not yet:
 `habitat run NAME --body vm` (or `body: vm` in the definition) runs the agent
 in its own VM, started with QEMU:
 
-- **Image:** a Linux kernel and an initramfs with busybox and
+- **Image:** a Linux kernel and an initramfs with a minimal Ubuntu (Python,
+  curl, git, busybox), the Lightpanda browser ([Browser](browser.md)) and
   `habitat-guest` ([`crates/guest`](https://github.com/habitat-ai-labs/habitat/tree/main/crates/guest)), in
   `images/x86_64` in the Habitat home. The `VM image` workflow builds it with
   [`images/build.sh`](https://github.com/habitat-ai-labs/habitat/blob/main/images/build.sh), boots it once as a test and
@@ -119,7 +120,7 @@ in its own VM, started with QEMU:
 - **Accelerator:** WHPX on Windows, KVM on Linux, HVF on macOS; on Linux
   without KVM, software emulation (slow, but it works).
 - **`shell` needs no grant** in a VM: it is isolated. It runs `sh -c` with
-  busybox tools.
+  Ubuntu tools.
 - The VM is thrown away when the run ends; only the history and the
   workspace remain.
 
@@ -157,7 +158,7 @@ broker outside the VM, and the VM thrown away after use.
 | `Body` interface, host body with `exec` | Done |
 | Backend detection, `habitat bodies` | Done |
 | Grants for the host body, recorded in the log | Done |
-| `shell` and `browser.open` on `Body`, checking grants on every call | Done |
+| `shell` and `browser.show` on `Body`, checking grants on every call | Done |
 | Driving the owner's browser | Paused: agents use APIs through the broker instead |
 | VM body with QEMU (WHPX, KVM, HVF, TCG), guest agent, image script | Done |
 | Published images, downloaded on first use and checked | Done (publish `image-v0.1.0` once) |

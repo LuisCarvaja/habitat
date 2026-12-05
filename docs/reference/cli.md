@@ -53,6 +53,7 @@ Arguments:
 
 Options:
       --body <BODY>            Where it runs: `vm` (its own VM: no network card, sees only its workspace) or `host` (on this computer, as you, with your grants). Defaults to the definition's `body`, else `vm` [possible values: host, vm]
+      --browser <BROWSER>      The browser it drives: `lightpanda` (inside its VM) or `cdp:wss://...` (any CDP endpoint; `{{secret:NAME}}` placeholders are filled from granted secrets). Defaults to the definition's
       --mind <MIND>            Model to think with, for this run: `anthropic/<model>`, `openai/<model>`, `openrouter/<vendor>/<model>`, `fireworks/<model>` or `ollama/<model>`. Defaults to the agent's own mind. With --demo, it writes the summary in step 5
       --max-steps <STEP>       Stop after this step number, counting steps already in the log (default 60)
       --reasoning <EFFORT>     Ask the mind to reason with this effort before each answer. Supported by OpenRouter and OpenAI-style providers [possible values: none, minimal, low, medium, high, xhigh, max]
@@ -256,7 +257,7 @@ Arguments:
 
 Options:
       --shell          Run programs in a shell, as you
-      --browser        Open pages in your browser (`browser.open`)
+      --browser        Open pages in your browser (`browser.show`)
       --read <DIR>     Read files in this folder. Repeat for several
       --write <DIR>    Read and write files in this folder. Repeat for several
       --secret <NAME>  Let the broker use this secret from `habitat secret` in the agent's requests to the secret's domains. Repeat for several

@@ -39,6 +39,7 @@ Flags given to `create` win over the file.
 | `tools` | Tools it may use; all if omitted. `finish` is always available |
 | `allow_domains` | Domains `web.fetch` may reach; `*` or omitted means any |
 | `body` | `vm` (default) or `host` |
+| `browser` | `lightpanda` (in its VM) or `cdp:wss://...`; see [Browsers](browsers.md) |
 | `reasoning` | Reasoning effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
 | `compact_at` | Summarize older steps past this many tokens |
 | `context_window` | The model's context window, for providers that do not publish it |
@@ -69,7 +70,8 @@ every run, as other agent tools do.
 | `memory.save`, `memory.forget` | Keeps or drops facts to remember |
 | `sleep` | Sleeps until a time |
 | `finish` | Declares the goal met; the agent retires |
-| `browser.open` | Opens a page in your browser (host only, with your grant) |
+| `browser.navigate`, `browser.read`, `browser.click`, `browser.type` | Drive a real browser, when the agent has one ([Browsers](browsers.md)) |
+| `browser.show` | Opens a page in your own browser (host only, with your grant) |
 
 ## Changing a definition
 

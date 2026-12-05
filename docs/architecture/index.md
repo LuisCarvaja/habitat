@@ -14,6 +14,7 @@ the docs are wrong, so please open an issue.
 | [Memory](memory.md) | How long runs stay small and facts are remembered |
 | [Lifecycle](lifecycle.md) | Sleep, new goals, retirement, moving and encryption |
 | [Bodies](bodies.md) | The host, the VM, grants and the guest protocol |
+| [Browser](browser.md) | Pluggable browsers over CDP: Lightpanda in the VM or remote |
 | [Broker](broker.md) | The VM's only way out: allowed domains, secrets and the egress log |
 
 Why things are the way they are: [Decisions](../decisions/README.md).

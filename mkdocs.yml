@@ -61,6 +61,7 @@ nav:
       - Lifecycle: guides/lifecycle.md
       - Moving agents: guides/moving.md
       - Network and secrets: guides/network.md
+      - Browsers: guides/browsers.md
       - Troubleshooting: troubleshooting.md
   - Reference:
       - Commands: reference/cli.md
@@ -77,6 +78,7 @@ nav:
       - Lifecycle: architecture/lifecycle.md
       - Bodies: architecture/bodies.md
       - Broker: architecture/broker.md
+      - Browser: architecture/browser.md
   - Decisions:
       - How we decide: decisions/README.md
       - "0001 Rust": decisions/0001-rust.md
@@ -90,6 +92,7 @@ nav:
       - "0009 Bundle encryption": decisions/0009-bundle-encryption.md
       - "0010 Bodies": decisions/0010-bodies.md
       - "0011 Broker": decisions/0011-broker.md
+      - "0012 Browser": decisions/0012-browser.md
 
 validation:
   nav:

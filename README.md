@@ -79,7 +79,8 @@ adapters for frameworks such as the Claude Agent SDK and LangGraph.
 
 - [ ] History format v0: log, layered memory, identity, encrypted and versioned (log, identity and memory done)
 - [x] Runner that resumes from the last committed step after losing its body
-- [ ] Bodies: `host` (on your computer, with grants) and `vm` (one microVM per agent, shell and headless Chromium). Host body with grants, VM body with QEMU, and `habitat bodies` done
+- [x] Bodies: `host` (on your computer, with grants) and `vm` (its own VM with Python, curl, git and the Lightpanda browser)
+- [x] Pluggable browsers over CDP: Lightpanda in the VM, or any remote browser (Kernel, Browserbase, your Chromium)
 - [ ] Remote body: any Linux server over SSH
 - [x] Agent loop: the mind chooses tools (`web.fetch`, `file.read`, `file.write`, `finish`) until the goal is met
 - [x] Memory: working memory summarized as it grows, and facts the agent saves on purpose

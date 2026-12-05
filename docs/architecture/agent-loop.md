@@ -73,7 +73,7 @@ flowchart TD
 | `file.read` | Read | Read a file from the agent's workspace |
 | `file.write` | External | Write a file in the agent's workspace |
 | `shell` | External | Run a command line on the owner's computer, in the workspace. Only with the `shell` grant ([bodies.md](bodies.md)) |
-| `browser.open` | External | Open a page in the owner's browser. Only with the `browser` grant |
+| `browser.show` | External | Open a page in the owner's browser. Only with the `browser` grant |
 | `memory.save` | Read | Remember a fact (see [memory.md](memory.md)) |
 | `memory.forget` | Read | Forget a fact |
 | `sleep` | Read | Sleep until a time; the run ends and continues later (see [lifecycle.md](lifecycle.md)) |

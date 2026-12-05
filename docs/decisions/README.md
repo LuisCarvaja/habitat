@@ -47,3 +47,4 @@ What gets easier, what gets harder, and when we would revisit this.
 | [0009](0009-bundle-encryption.md) | Bundles encrypted by default with age: passphrase or post-quantum machine keys | Proposed |
 | [0010](0010-bodies.md) | Host and VM bodies behind one interface; swappable VMMs | Proposed |
 | [0011](0011-broker.md) | Network and secrets through a broker: serial tunnel, allowed domains, placeholders | Proposed |
+| [0012](0012-browser.md) | Pluggable browsers over CDP: Lightpanda in the VM or any CDP endpoint | Proposed |
