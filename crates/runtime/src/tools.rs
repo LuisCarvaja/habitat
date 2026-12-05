@@ -11,7 +11,7 @@
 //! | `file.write` | External | Write a file in the agent's workspace |
 //! | `finish` | Read | Declare the goal met (handled by the agent loop) |
 //!
-//! Tools that reach the owner's computer (`shell`, `browser.open`) are in
+//! Tools that reach the owner's computer (`shell`, `browser.show`) are in
 //! [`crate::host_tools`].
 
 use crate::host_tools::HostAccess;

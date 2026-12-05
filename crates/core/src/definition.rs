@@ -50,6 +50,9 @@ pub struct AgentDefinition {
     pub allow_domains: Option<Vec<String>>,
     /// Reasoning effort for the mind.
     pub reasoning: Option<String>,
+    /// The browser it drives: `lightpanda` (inside its VM) or
+    /// `cdp:ws(s)://...` (any CDP endpoint).
+    pub browser: Option<String>,
     /// Where it runs: `host` or `vm` (frontmatter key `body`).
     pub runs_in: Option<String>,
     /// Summarize older steps past this many tokens.
@@ -75,6 +78,7 @@ pub const KEYS: &[&str] = &[
     "allow_domains",
     "reasoning",
     "body",
+    "browser",
     "compact_at",
     "context_window",
     "max_steps",
@@ -131,6 +135,13 @@ impl AgentDefinition {
                 "tools" => def.tools = Some(list()?),
                 "allow_domains" => def.allow_domains = Some(list()?),
                 "reasoning" => def.reasoning = Some(text()?),
+                "browser" => {
+                    let browser = text()?;
+                    if browser != "lightpanda" && !browser.starts_with("cdp:ws") {
+                        return Err(bad("expected `lightpanda` or `cdp:wss://...`"));
+                    }
+                    def.browser = Some(browser);
+                }
                 "body" => {
                     let kind = text()?;
                     if !matches!(kind.as_str(), "host" | "vm") {

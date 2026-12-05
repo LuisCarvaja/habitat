@@ -109,6 +109,11 @@ enum Command {
         /// Defaults to the definition's `body`, else `vm`.
         #[arg(long, value_parser = ["host", "vm"])]
         body: Option<String>,
+        /// The browser it drives: `lightpanda` (inside its VM) or
+        /// `cdp:wss://...` (any CDP endpoint; `{{secret:NAME}}` placeholders
+        /// are filled from granted secrets). Defaults to the definition's.
+        #[arg(long, value_name = "BROWSER")]
+        browser: Option<String>,
         /// Model to think with, for this run: `anthropic/<model>`, `openai/<model>`,
         /// `openrouter/<vendor>/<model>`, `fireworks/<model>` or `ollama/<model>`.
         /// Defaults to the agent's own mind. With --demo, it writes the summary in step 5.
@@ -233,7 +238,7 @@ enum Command {
         /// Run programs in a shell, as you.
         #[arg(long)]
         shell: bool,
-        /// Open pages in your browser (`browser.open`).
+        /// Open pages in your browser (`browser.show`).
         #[arg(long)]
         browser: bool,
         /// Read files in this folder. Repeat for several.
@@ -614,6 +619,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             crash_during,
             delay_ms,
             body,
+            browser,
             ..
         } => {
             if !demo {
@@ -628,6 +634,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                         compact_at,
                         reasoning,
                         body,
+                        browser,
                     },
                     allow_domains,
                 );
@@ -1038,6 +1045,7 @@ struct RunLimits {
     compact_at: Option<u64>,
     reasoning: Option<String>,
     body: Option<String>,
+    browser: Option<String>,
 }
 
 /// Runs the agent loop with a real mind and the built-in tools.
@@ -1131,31 +1139,50 @@ fn run_agent(
     let mut available = Vec::new();
     // Kept alive for the whole run; a VM is thrown away when it drops.
     let _vm: Option<std::sync::Arc<habitat_bodies::VmBody>>;
+    // Secrets granted to the agent, with their values from this machine.
+    let agent_id = history.manifest()?.agent_id.0;
+    let registry = Secrets::open(&secrets_path(root))?;
+    let mut secrets = Vec::new();
+    for name in Grants::open(&grants_path(root))?.secrets_of(&agent_id) {
+        match registry.get(&name) {
+            Some(spec) => match spec.value() {
+                Some(value) => secrets.push(habitat_broker::Secret {
+                    name,
+                    value,
+                    domains: spec.domains.clone(),
+                }),
+                None => eprintln!(
+                    "note: secret `{name}` has no value here ({} is not set); the agent will run without it.",
+                    spec.source.0.trim_start_matches("secret://env/")
+                ),
+            },
+            None => eprintln!(
+                "note: secret `{name}` is granted but not in this machine's registry (`habitat secret set`)."
+            ),
+        }
+    }
+    // The browser it drives, if any: Lightpanda in its VM or a CDP endpoint.
+    let browser_choice = limits
+        .browser
+        .clone()
+        .or_else(|| definition.browser.clone());
+    let wants_lightpanda = browser_choice.as_deref() == Some("lightpanda");
+    let remote_cdp = match browser_choice
+        .as_deref()
+        .and_then(|b| b.strip_prefix("cdp:"))
+    {
+        Some(url) => Some(fill_secrets(url, &secrets)?),
+        None => None,
+    };
+    if wants_lightpanda && kind != "vm" {
+        return Err("`browser: lightpanda` runs inside the agent's VM; use --body vm, or a `cdp:` browser on the host".into());
+    }
     let _proxy: Option<habitat_broker::Proxy>;
+    let mut browser_source: Option<habitat_runtime::browser::BrowserSource> = None;
+    let mut browser_egress: Option<EgressPolicy> = None;
     if kind == "vm" {
         // Network for the VM: only through the broker, only if the agent has
-        // allowed domains or granted secrets.
-        let agent_id = history.manifest()?.agent_id.0;
-        let registry = Secrets::open(&secrets_path(root))?;
-        let mut secrets = Vec::new();
-        for name in Grants::open(&grants_path(root))?.secrets_of(&agent_id) {
-            match registry.get(&name) {
-                Some(spec) => match spec.value() {
-                    Some(value) => secrets.push(habitat_broker::Secret {
-                        name,
-                        value,
-                        domains: spec.domains.clone(),
-                    }),
-                    None => eprintln!(
-                        "note: secret `{name}` has no value here ({} is not set); the agent will run without it.",
-                        spec.source.0.trim_start_matches("secret://env/")
-                    ),
-                },
-                None => eprintln!(
-                    "note: secret `{name}` is granted but not in this machine's registry (`habitat secret set`)."
-                ),
-            }
-        }
+        // allowed domains, granted secrets or a browser.
         let any_domain = domains.iter().any(|d| d == "*");
         let mut reachable: Vec<String> = domains.iter().filter(|d| *d != "*").cloned().collect();
         for secret in &secrets {
@@ -1165,7 +1192,7 @@ fn run_agent(
                 }
             }
         }
-        _proxy = if any_domain || !reachable.is_empty() {
+        _proxy = if any_domain || !reachable.is_empty() || browser_choice.is_some() {
             let policy = if any_domain {
                 EgressPolicy::any()
             } else {
@@ -1178,8 +1205,12 @@ fn run_agent(
         } else {
             None
         };
+        browser_egress = (!any_domain).then(|| EgressPolicy::allow(reachable.clone()));
         let network = match &_proxy {
             None => "no network: commands inside it cannot reach any host".to_owned(),
+            Some(_) if !any_domain && reachable.is_empty() => {
+                "no network: its only connection is to its browser".to_owned()
+            }
             Some(_) => {
                 let to = if any_domain {
                     "any domain".to_owned()
@@ -1207,7 +1238,7 @@ fn run_agent(
             }
         };
         body_fact = format!(
-            "your own Linux VM (busybox tools) with {network}. `shell` runs inside it; \
+            "your own Linux VM (Ubuntu with Python, curl and git) with {network}. `shell` runs inside it; \
              `web.fetch` runs outside it, limited to your allowed domains. The VM is discarded \
              after the run; your workspace and history remain."
         );
@@ -1240,6 +1271,14 @@ fn run_agent(
         habitat_bodies::Body::start(&mut vm)?;
         let vm = std::sync::Arc::new(vm);
         _vm = Some(vm.clone());
+        if wants_lightpanda {
+            browser_source = Some(habitat_runtime::browser::BrowserSource::Vm(vm.clone()));
+        } else if let Some(url) = &remote_cdp {
+            browser_source = Some(habitat_runtime::browser::BrowserSource::Remote {
+                url: url.clone(),
+                proxy: _proxy.as_ref().map(habitat_broker::Proxy::port),
+            });
+        }
         available.extend(tools::builtin_with(&workspace, egress.clone(), None));
         // Isolated: the shell needs no grant.
         available.push(Box::new(habitat_runtime::host_tools::Shell {
@@ -1249,6 +1288,13 @@ fn run_agent(
     } else {
         _vm = None;
         _proxy = None;
+        if let Some(url) = &remote_cdp {
+            browser_source = Some(habitat_runtime::browser::BrowserSource::Remote {
+                url: url.clone(),
+                proxy: None,
+            });
+            browser_egress = egress.clone();
+        }
         body_fact = format!(
             "the owner's computer ({}), as the owner. Beyond your workspace you can only \
              use what the owner granted on this machine.",
@@ -1267,6 +1313,15 @@ fn run_agent(
             Some(access.clone()),
         ));
         available.extend(habitat_runtime::host_tools::granted(body, &access, egress));
+    }
+    let mut body_fact = body_fact;
+    if let Some(source) = browser_source {
+        body_fact.push_str(&format!(
+            " You have a browser: {}; use the browser.* tools for pages that need JavaScript.",
+            source.describe()
+        ));
+        let browser = habitat_runtime::browser::Browser::new(source, browser_egress);
+        available.extend(browser.tools());
     }
     let tools: Vec<_> = available
         .into_iter()
@@ -1657,6 +1712,7 @@ fn daemon_tick(root: &std::path::Path) {
             compact_at: None,
             reasoning: None,
             body: None,
+            browser: None,
         };
         match run_agent(root, &name, None, None, None, limits, Vec::new()) {
             Ok(code) if code == ExitCode::SUCCESS => {
@@ -1736,6 +1792,34 @@ fn lock_run(history: &History) -> Result<std::fs::File, Box<dyn Error>> {
         .into()),
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
+}
+
+/// Fills `{{secret:NAME}}` placeholders in a browser address with granted
+/// secrets, only when the address's host is one of the secret's domains.
+fn fill_secrets(url: &str, secrets: &[habitat_broker::Secret]) -> Result<String, Box<dyn Error>> {
+    let host = url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split(['/', '?', ':']).next())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut out = url.to_owned();
+    while let Some(start) = out.find("{{secret:") {
+        let end = out[start..]
+            .find("}}")
+            .map(|e| start + e)
+            .ok_or("unclosed secret placeholder in the browser address")?;
+        let name = out[start + 9..end].trim().to_owned();
+        let secret = secrets
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| format!("the browser address uses secret `{name}`, which this agent was not granted or has no value"))?;
+        if !EgressPolicy::allow(secret.domains.clone()).permits(&host) {
+            return Err(format!("secret `{name}` may not be sent to {host}").into());
+        }
+        out.replace_range(start..end + 2, &secret.value);
+    }
+    Ok(out)
 }
 
 /// VM images: `images/x86_64` in the Habitat home.
@@ -2004,6 +2088,7 @@ mod tests {
                 compact_at: None,
                 reasoning: None,
                 body: None,
+                browser: None,
             },
             Vec::new(),
         )
@@ -2015,6 +2100,35 @@ mod tests {
             mind: Some("nonsense".into()),
         };
         assert!(execute(bad, root.path()).is_err());
+    }
+
+    #[test]
+    fn browser_addresses_get_secrets_only_on_their_domains() {
+        let secrets = vec![habitat_broker::Secret {
+            name: "browserbase".into(),
+            value: "bb-key".into(),
+            domains: vec!["browserbase.com".into()],
+        }];
+        assert_eq!(
+            fill_secrets(
+                "wss://connect.browserbase.com?apiKey={{secret:browserbase}}",
+                &secrets
+            )
+            .unwrap(),
+            "wss://connect.browserbase.com?apiKey=bb-key"
+        );
+        let elsewhere =
+            fill_secrets("wss://evil.test/?k={{secret:browserbase}}", &secrets).unwrap_err();
+        assert!(
+            elsewhere.to_string().contains("may not be sent"),
+            "{elsewhere}"
+        );
+        let unknown = fill_secrets("wss://x.test/?k={{secret:kernel}}", &secrets).unwrap_err();
+        assert!(unknown.to_string().contains("not granted"), "{unknown}");
+        assert_eq!(
+            fill_secrets("ws://127.0.0.1:9222/", &secrets).unwrap(),
+            "ws://127.0.0.1:9222/"
+        );
     }
 
     #[test]
@@ -2096,6 +2210,7 @@ mod tests {
             compact_at: None,
             reasoning: None,
             body: None,
+            browser: None,
         };
         let err = run_agent(&root, "solo", None, None, None, limits, Vec::new()).unwrap_err();
         assert!(err.to_string().contains("already running"), "{err}");

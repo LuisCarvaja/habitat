@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub mod agent;
+pub mod browser;
 pub mod host_tools;
 pub mod lifecycle;
 pub mod memory;

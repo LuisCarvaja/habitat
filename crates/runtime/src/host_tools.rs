@@ -7,7 +7,7 @@
 //! | Tool | Grant | Effect | What it does |
 //! | --- | --- | --- | --- |
 //! | `shell` | `shell` | External | Run a command line in the body, in the workspace |
-//! | `browser.open` | `browser` | External | Open a web page in the owner's browser |
+//! | `browser.show` | `browser` | External | Open a web page in the owner's browser |
 //!
 //! `file.read` and `file.write` also accept absolute paths inside folders
 //! granted with `read:` or `write:`.
@@ -118,7 +118,7 @@ impl Tool for Shell {
         let isolated = self.body.isolation() != habitat_bodies::Isolation::None;
         let shell = if isolated {
             format!(
-                "`{}` in your own Linux VM (busybox tools, no network)",
+                "`{}` in your own Linux VM (Ubuntu with Python, curl and git)",
                 self.body.shell_name()
             )
         } else {
@@ -185,7 +185,7 @@ impl Tool for Shell {
     }
 }
 
-/// `browser.open`: open a page in the owner's browser.
+/// `browser.show`: open a page in the owner's browser.
 pub struct BrowserOpen {
     /// The grants to check.
     pub access: HostAccess,
@@ -196,7 +196,7 @@ pub struct BrowserOpen {
 impl Tool for BrowserOpen {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
-            name: "browser.open".into(),
+            name: "browser.show".into(),
             description: "Open an http(s) page in the owner's own browser, where they are \
                           signed in, for them to see or continue. It does not return the \
                           page; use web.fetch to read public pages."
