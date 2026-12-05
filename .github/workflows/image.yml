@@ -1,8 +1,9 @@
 name: VM image
 
-# Builds the Linux image VM bodies boot (minimal Ubuntu with Python, curl,
-# git, habitat-guest and the Lightpanda browser), boots it to test it, and
-# publishes it as release assets. Push a tag such as `image-v0.2.0` to
+# Builds the Linux image VM bodies boot (a kernel, a small boot initramfs,
+# and minimal Ubuntu with Python, curl, git, habitat-guest and the Lightpanda
+# browser as a read-only disk), boots it to test it, and publishes it as
+# release assets. Push a tag such as `image-v0.2.0` to
 # publish; `IMAGE_VERSION` in crates/bodies/src/image.rs says which one
 # Habitat downloads.
 
@@ -23,7 +24,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y busybox-static musl-tools debootstrap qemu-system-x86
+          sudo apt-get install -y busybox-static debootstrap qemu-system-x86 squashfs-tools zstd
           rustup target add x86_64-unknown-linux-musl
       - name: Lightpanda
         run: |
@@ -37,7 +38,7 @@ jobs:
           sudo -E env "PATH=$PATH" "HOME=$HOME" "LIGHTPANDA=$RUNNER_TEMP/lightpanda" images/build.sh out
           sudo chown -R "$(id -u):$(id -g)" out target "$HOME/.cargo" "$HOME/.rustup"
       - name: Checksums
-        run: cd out && sha256sum vmlinuz initramfs.cpio.gz > SHA256SUMS && cat SHA256SUMS
+        run: cd out && sha256sum vmlinuz boot.cpio.gz rootfs.img > SHA256SUMS && cat SHA256SUMS
       - name: Boot test
         run: |
           sudo chmod 666 /dev/kvm || true
@@ -53,11 +54,13 @@ jobs:
         with:
           files: |
             out/vmlinuz
-            out/initramfs.cpio.gz
+            out/boot.cpio.gz
+            out/rootfs.img
             out/SHA256SUMS
           body: |
-            Linux image for Habitat VM bodies: Ubuntu's generic kernel and a minimal Ubuntu 24.04
-            with Python, curl, git, habitat-guest and the Lightpanda browser.
+            Linux image for Habitat VM bodies: Ubuntu's generic kernel, a small boot initramfs
+            (busybox and the overlayfs module), and a minimal Ubuntu 24.04 with Python, curl, git,
+            habitat-guest and the Lightpanda browser as a read-only squashfs disk.
             Habitat downloads it on the first `habitat run --body vm` and checks it against SHA256SUMS.
             The kernel and packages come from Ubuntu (their licenses apply; sources are available
             from Ubuntu). Lightpanda is AGPL-3.0: https://github.com/lightpanda-io/browser

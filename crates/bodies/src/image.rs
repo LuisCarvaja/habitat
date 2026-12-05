@@ -1,8 +1,8 @@
 //! The Linux image VM bodies boot, downloaded on first use.
 //!
-//! Images are published as GitHub release assets (`vmlinuz`,
-//! `initramfs.cpio.gz`, `SHA256SUMS`) by the `VM image` workflow, under a tag
-//! such as `image-v0.1.0`. Each file is checked against `SHA256SUMS` before it
+//! Images are published as GitHub release assets (`vmlinuz`, `boot.cpio.gz`,
+//! `rootfs.img`, `SHA256SUMS`) by the `VM image` workflow, under a tag such as
+//! `image-v0.3.0`. Each file is checked against `SHA256SUMS` before it
 //! is used. A `VERSION` file next to them records which release they came
 //! from; an image without one was built by hand (`images/build.sh`) and is
 //! never replaced.
@@ -15,12 +15,14 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The image release this build of Habitat uses.
-pub const IMAGE_VERSION: &str = "image-v0.2.0";
+pub const IMAGE_VERSION: &str = "image-v0.3.0";
 
 /// Where releases are downloaded from.
 pub const RELEASES: &str = "https://github.com/habitat-ai-labs/habitat/releases/download";
 
-const FILES: [&str; 2] = ["vmlinuz", "initramfs.cpio.gz"];
+const FILES: [&str; 3] = ["vmlinuz", "boot.cpio.gz", "rootfs.img"];
+/// The whole system as one initramfs, in images before 0.3.0.
+const OLD_INITRD: &str = "initramfs.cpio.gz";
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// What [`ensure`] found or did.
@@ -37,7 +39,8 @@ pub enum ImageState {
 /// Makes sure `dir` holds an image: keeps a hand-built one, keeps the
 /// current release, and otherwise downloads [`IMAGE_VERSION`].
 pub fn ensure(dir: &Path, progress: impl Fn(&str)) -> Result<ImageState, BodyError> {
-    let present = FILES.iter().all(|f| dir.join(f).exists());
+    let present = FILES.iter().all(|f| dir.join(f).exists())
+        || (dir.join("vmlinuz").exists() && dir.join(OLD_INITRD).exists());
     let version = fs::read_to_string(dir.join("VERSION")).ok();
     match (present, version.as_deref().map(str::trim)) {
         (true, None) => return Ok(ImageState::Custom),
@@ -96,6 +99,7 @@ pub fn download(dir: &Path, base: &str, progress: impl Fn(&str)) -> Result<(), B
     }
     fs::write(dir.join("VERSION"), format!("{IMAGE_VERSION}\n"))?;
     let _ = fs::remove_dir_all(&staging);
+    let _ = fs::remove_file(dir.join(OLD_INITRD));
     Ok(())
 }
 
@@ -158,18 +162,29 @@ mod tests {
     #[test]
     fn downloads_and_checks_every_file() {
         let kernel = b"kernel".to_vec();
-        let initrd = b"initrd".to_vec();
+        let boot = b"boot".to_vec();
+        let rootfs = b"rootfs".to_vec();
         let base = serve(vec![
             (
                 "SHA256SUMS",
-                sums(&[("vmlinuz", &kernel), ("initramfs.cpio.gz", &initrd)]),
+                sums(&[
+                    ("vmlinuz", &kernel),
+                    ("boot.cpio.gz", &boot),
+                    ("rootfs.img", &rootfs),
+                ]),
             ),
             ("vmlinuz", kernel.clone()),
-            ("initramfs.cpio.gz", initrd.clone()),
+            ("boot.cpio.gz", boot.clone()),
+            ("rootfs.img", rootfs.clone()),
         ]);
         let dir = tempfile::tempdir().unwrap();
+        // An older release, replaced by this one.
+        fs::write(dir.path().join(OLD_INITRD), "old").unwrap();
+        fs::write(dir.path().join("VERSION"), "image-v0.2.0\n").unwrap();
         download(dir.path(), &base, |_| {}).unwrap();
         assert_eq!(fs::read(dir.path().join("vmlinuz")).unwrap(), kernel);
+        assert_eq!(fs::read(dir.path().join("rootfs.img")).unwrap(), rootfs);
+        assert!(!dir.path().join(OLD_INITRD).exists());
         assert_eq!(
             fs::read_to_string(dir.path().join("VERSION"))
                 .unwrap()
@@ -184,10 +199,15 @@ mod tests {
         let base = serve(vec![
             (
                 "SHA256SUMS",
-                sums(&[("vmlinuz", b"good"), ("initramfs.cpio.gz", b"x")]),
+                sums(&[
+                    ("vmlinuz", b"good"),
+                    ("boot.cpio.gz", b"x"),
+                    ("rootfs.img", b"y"),
+                ]),
             ),
             ("vmlinuz", b"tampered".to_vec()),
-            ("initramfs.cpio.gz", b"x".to_vec()),
+            ("boot.cpio.gz", b"x".to_vec()),
+            ("rootfs.img", b"y".to_vec()),
         ]);
         let dir = tempfile::tempdir().unwrap();
         let err = download(dir.path(), &base, |_| {}).unwrap_err();
@@ -207,5 +227,10 @@ mod tests {
             fs::read_to_string(dir.path().join("vmlinuz")).unwrap(),
             "mine"
         );
+        // So is an older hand-built one, with the whole system in its initramfs.
+        let old = tempfile::tempdir().unwrap();
+        fs::write(old.path().join("vmlinuz"), "mine").unwrap();
+        fs::write(old.path().join(OLD_INITRD), "mine").unwrap();
+        assert_eq!(ensure(old.path(), |_| {}).unwrap(), ImageState::Custom);
     }
 }

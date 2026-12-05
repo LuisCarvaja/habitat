@@ -1,40 +1,48 @@
 #!/bin/sh
-# Builds the Linux image Habitat boots for VM bodies: a kernel and an
-# initramfs holding a minimal Ubuntu (Python, curl, git, CA certificates),
-# habitat-guest and, when given, the Lightpanda browser. Runs on Linux as
-# root (or with sudo), for example in CI or WSL.
+# Builds the Linux image Habitat boots for VM bodies:
 #
-# Usage: images/build.sh OUT_DIR [KERNEL]
-#   OUT_DIR  where vmlinuz and initramfs.cpio.gz are written,
-#            usually ~/.habitat/images/x86_64
-#   KERNEL   a bzImage to use; by default Ubuntu's generic kernel is
-#            downloaded with apt
+#   vmlinuz       Ubuntu's generic kernel
+#   boot.cpio.gz  a tiny initramfs: busybox, the overlayfs module and a boot
+#                 step that mounts the system disk with a writable layer in
+#                 memory over it, then switches to it
+#   rootfs.img    the system as a read-only squashfs disk: a minimal Ubuntu
+#                 (Python, curl, git, CA certificates), habitat-guest and,
+#                 when given, the Lightpanda browser
+#
+# The system is read from the disk as needed instead of being unpacked into
+# memory, so VMs need little memory. Habitat adds its own habitat-guest to
+# the boot initramfs when it has one, replacing the image's.
+#
+# Runs on Linux as root (or with sudo), for example in CI or WSL.
+#
+# Usage: images/build.sh OUT_DIR
+#   OUT_DIR  where the files are written, usually ~/.habitat/images/x86_64
 #
 # Environment:
 #   LIGHTPANDA  path to a Lightpanda binary to include as the VM's browser
 #
-# Needs: cargo, debootstrap, a static busybox (busybox-static), gzip.
+# Needs: cargo, debootstrap, busybox-static, squashfs-tools, zstd, gzip, apt.
 set -eu
 
-out=${1:?usage: images/build.sh OUT_DIR [KERNEL]}
-kernel=${2:-}
+out=${1:?usage: images/build.sh OUT_DIR}
 here=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # The guest agent. A static (musl) build when that target is installed.
+target=${CARGO_TARGET_DIR:-$here/target}
 if rustup target list --installed 2>/dev/null | grep -q x86_64-unknown-linux-musl; then
     (cd "$here" && cargo build --release -p habitat-guest --target x86_64-unknown-linux-musl)
-    guest="$here/target/x86_64-unknown-linux-musl/release/habitat-guest"
+    guest="$target/x86_64-unknown-linux-musl/release/habitat-guest"
 else
     (cd "$here" && cargo build --release -p habitat-guest)
-    guest="$here/target/release/habitat-guest"
+    guest="$target/release/habitat-guest"
 fi
 
 # A minimal Ubuntu: glibc (Lightpanda needs 2.35 or newer), a shell and
-# the tools agents use most. No network card, no init system: our /init
-# starts habitat-guest and nothing else.
+# the tools agents use most. No network card, no init system: our
+# /sbin/habitat-init starts habitat-guest and nothing else.
 root="$work/root"
 debootstrap --variant=minbase \
     --include=python3-minimal,curl,git,ca-certificates,busybox-static \
@@ -58,7 +66,8 @@ if [ -n "${LIGHTPANDA:-}" ]; then
     echo "Including Lightpanda: $("$root/usr/local/bin/lightpanda" version 2>/dev/null || echo unknown version)"
 fi
 
-cat > "$root/init" <<'INIT'
+# Second stage, inside the system: what used to be the whole /init.
+cat > "$root/sbin/habitat-init" <<'INIT'
 #!/bin/sh
 export PATH=/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
 export HOME=/root LANG=C.UTF-8 LIGHTPANDA_DISABLE_TELEMETRY=true
@@ -72,14 +81,52 @@ cd /workspace
 habitat-guest /dev/ttyS1 /workspace
 busybox poweroff -f
 INIT
-chmod +x "$root/init"
-(cd "$root" && find . | busybox cpio -o -H newc 2>/dev/null | gzip -6) > "$out/initramfs.cpio.gz"
+chmod +x "$root/sbin/habitat-init"
 
-if [ -n "$kernel" ]; then
-    cp "$kernel" "$out/vmlinuz"
-else
-    pkg=$(apt-cache depends linux-image-virtual | grep -o 'linux-image-[0-9][^ ]*' | head -1)
-    (cd "$work" && apt-get download "$pkg" >/dev/null && dpkg-deb -x ./*.deb k)
-    cp "$work"/k/boot/vmlinuz-* "$out/vmlinuz"
+# The kernel and, from the same version, the overlayfs module (Ubuntu builds
+# it as a module; squashfs and virtio disks are built in).
+pkg=$(apt-cache depends linux-image-virtual | grep -o 'linux-image-[0-9][^ ]*' | head -1)
+version=${pkg#linux-image-}
+(cd "$work" && apt-get download "$pkg" "linux-modules-$version" >/dev/null)
+for deb in "$work"/*.deb; do dpkg-deb -x "$deb" "$work/k"; done
+cp "$work"/k/boot/vmlinuz-* "$out/vmlinuz"
+
+# First stage: mount the disk with a writable layer in memory over it.
+boot="$work/boot"
+mkdir -p "$boot/bin" "$boot/proc" "$boot/dev" "$boot/lower" "$boot/rw" "$boot/system"
+cp "$root/usr/bin/busybox" "$boot/bin/busybox"
+zstd -dq "$work/k/lib/modules/$version/kernel/fs/overlayfs/overlay.ko.zst" -o "$boot/overlay.ko"
+cat > "$boot/init" <<'INIT'
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t devtmpfs dev /dev
+fail() {
+    echo "habitat boot: $1" >/dev/console
+    poweroff -f
+}
+i=0
+while [ ! -b /dev/vda ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+[ -b /dev/vda ] || fail "no system disk"
+insmod /overlay.ko || fail "cannot load overlayfs"
+mount -t squashfs -o ro /dev/vda /lower || fail "cannot mount the system disk"
+mount -t tmpfs -o mode=0755 rw /rw
+mkdir -p /rw/upper /rw/work
+mount -t overlay overlay -o lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work /system ||
+    fail "cannot mount the system"
+# Habitat's own guest, when it added one, replaces the image's.
+if [ -f /habitat-guest ]; then
+    cp /habitat-guest /system/usr/local/bin/habitat-guest
+    chmod 755 /system/usr/local/bin/habitat-guest
 fi
-echo "VM image written to $out ($(du -h "$out/initramfs.cpio.gz" | cut -f1) initramfs)"
+umount /proc
+umount /dev
+exec switch_root /system /sbin/habitat-init
+INIT
+chmod +x "$boot/init"
+(cd "$boot" && find . | busybox cpio -o -H newc 2>/dev/null | gzip -9) > "$out/boot.cpio.gz"
+
+mksquashfs "$root" "$out/rootfs.img" -comp zstd -Xcompression-level 19 -noappend -quiet -no-progress
+rm -f "$out/initramfs.cpio.gz"
+echo "VM image written to $out (rootfs $(du -h "$out/rootfs.img" | cut -f1), boot $(du -h "$out/boot.cpio.gz" | cut -f1))"

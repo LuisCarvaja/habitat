@@ -1,8 +1,13 @@
 //! The VM body: the agent runs in its own microVM, started with QEMU.
 //!
-//! The VM boots a small Linux image (a kernel and an initramfs holding
-//! busybox and `habitat-guest`), has **no network card**, and sees only a
-//! mirror of the agent's workspace. The host talks to `habitat-guest` over the
+//! The VM boots a small Linux image, has **no network card**, and sees only
+//! a mirror of the agent's workspace. The image is a kernel, a tiny boot
+//! initramfs and the system (Ubuntu) as a read-only disk: the boot step lays
+//! a writable layer in memory over the disk and switches to it, so the system
+//! is read from disk as needed instead of being unpacked into memory.
+//! `habitat-guest` comes from this build of Habitat when it can be found
+//! ([`find_guest`]), added to the boot initramfs; otherwise the image's own
+//! is used. The host talks to `habitat-guest` over the
 //! second serial port, connected to a local TCP socket; the first serial port
 //! is the kernel console, written to a log file.
 //!
@@ -67,6 +72,83 @@ impl Accel {
     }
 }
 
+/// The `habitat-guest` built with this Habitat, to put in VMs so the two
+/// always match: `HABITAT_GUEST` if set; else `habitat-guest` next to this
+/// program (where installers put it); else, in a source checkout, the newest
+/// `x86_64-unknown-linux-musl` build in its `target` folder. Only Linux
+/// programs are taken. `None` means the image's own guest is used.
+pub fn find_guest() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("HABITAT_GUEST") {
+        let path = PathBuf::from(path);
+        return is_linux_program(&path).then_some(path);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let installed = dir.join("habitat-guest");
+    if is_linux_program(&installed) {
+        return Some(installed);
+    }
+    dir.ancestors()
+        .take(4)
+        .flat_map(|a| {
+            ["release", "debug"].map(|p| {
+                a.join("x86_64-unknown-linux-musl")
+                    .join(p)
+                    .join("habitat-guest")
+            })
+        })
+        .filter(|p| is_linux_program(p))
+        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
+fn is_linux_program(path: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && magic == *b"\x7fELF"
+}
+
+/// The boot initramfs with `guest` added as `/habitat-guest`: the kernel
+/// unpacks concatenated archives in order, so a second, uncompressed one is
+/// appended after the first.
+pub fn with_guest(boot: &[u8], guest: &[u8]) -> Vec<u8> {
+    fn entry(out: &mut Vec<u8>, name: &str, mode: u32, data: &[u8]) {
+        let header = format!(
+            "070701{:08X}{mode:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}",
+            1,
+            0,
+            0,
+            1,
+            0,
+            data.len(),
+            0,
+            0,
+            0,
+            0,
+            name.len() + 1,
+            0
+        );
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+        pad4(out);
+        out.extend_from_slice(data);
+        pad4(out);
+    }
+    fn pad4(out: &mut Vec<u8>) {
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+    let mut out = boot.to_vec();
+    pad4(&mut out);
+    entry(&mut out, "habitat-guest", 0o100755, guest);
+    entry(&mut out, "TRAILER!!!", 0, &[]);
+    out
+}
+
 /// How to start the VM.
 #[derive(Debug, Clone)]
 pub struct VmConfig {
@@ -74,8 +156,13 @@ pub struct VmConfig {
     pub qemu: PathBuf,
     /// Linux kernel.
     pub kernel: PathBuf,
-    /// Initramfs with busybox and `habitat-guest`.
+    /// Boot initramfs: busybox and the step that mounts the system disk.
+    /// In an older or hand-built image, the whole system.
     pub initrd: PathBuf,
+    /// The system as a read-only disk (`rootfs.img`), when the image has one.
+    pub rootfs: Option<PathBuf>,
+    /// A `habitat-guest` to use instead of the image's own.
+    pub guest: Option<PathBuf>,
     /// Hypervisor.
     pub accel: Accel,
     /// Memory in MiB.
@@ -92,11 +179,20 @@ pub struct VmConfig {
 }
 
 impl VmConfig {
-    /// The image in `images` (`vmlinuz`, `initramfs.cpio.gz`) and QEMU from
-    /// `PATH` or its usual install folder.
+    /// The image in `images` (`vmlinuz`, `boot.cpio.gz` and `rootfs.img`,
+    /// or an older `initramfs.cpio.gz`), the guest from [`find_guest`], and
+    /// QEMU from `PATH` or its usual install folder.
     pub fn find(images: &Path, log_dir: &Path) -> Result<Self, BodyError> {
         let kernel = images.join("vmlinuz");
-        let initrd = images.join("initramfs.cpio.gz");
+        let boot = images.join("boot.cpio.gz");
+        let rootfs = images.join("rootfs.img");
+        let (initrd, rootfs) = if boot.exists() && rootfs.exists() {
+            (boot, Some(rootfs))
+        } else {
+            (images.join("initramfs.cpio.gz"), None)
+        };
+        // An older image's init cannot take a guest from outside.
+        let guest = rootfs.as_ref().and_then(|_| find_guest());
         for file in [&kernel, &initrd] {
             if !file.exists() {
                 return Err(BodyError::Unavailable(format!(
@@ -116,6 +212,8 @@ impl VmConfig {
             qemu,
             kernel,
             initrd,
+            rootfs,
+            guest,
             accel: Accel::for_this_machine(),
             memory_mib: DEFAULT_MEMORY_MIB,
             cpus: 2,
@@ -168,11 +266,30 @@ impl VmBody {
         }
     }
 
+    /// The initramfs QEMU boots: the image's, or one with the guest added,
+    /// written next to the logs by [`VmBody::boot`].
+    fn initrd(&self) -> PathBuf {
+        match &self.config.guest {
+            Some(_) => self.config.log_dir.join("vm-boot.cpio"),
+            None => self.config.initrd.clone(),
+        }
+    }
+
     /// The QEMU arguments for a control socket on `port`, and a network
     /// tunnel socket on `net` when the VM has network.
     pub fn qemu_args(&self, port: u16, net: Option<u16>) -> Vec<String> {
         let c = &self.config;
         let console = c.log_dir.join("vm-console.log");
+        // The system disk, read-only: every VM shares the same file.
+        let disk = c.rootfs.iter().flat_map(|rootfs| {
+            [
+                "-drive".to_owned(),
+                format!(
+                    "file={},if=virtio,format=raw,readonly=on",
+                    rootfs.display().to_string().replace(',', ",,")
+                ),
+            ]
+        });
         vec![
             "-nodefaults".into(),
             "-no-user-config".into(),
@@ -188,7 +305,7 @@ impl VmBody {
             "-kernel".into(),
             c.kernel.display().to_string(),
             "-initrd".into(),
-            c.initrd.display().to_string(),
+            self.initrd().display().to_string(),
             "-append".into(),
             "console=ttyS0 quiet panic=-1".into(),
             // No network card: the agent reaches nothing unless the broker
@@ -205,6 +322,7 @@ impl VmBody {
             "chardev:control".into(),
         ]
         .into_iter()
+        .chain(disk)
         .chain(net.into_iter().flat_map(|net| {
             [
                 "-chardev".to_owned(),
@@ -218,6 +336,11 @@ impl VmBody {
 
     fn boot(&self) -> Result<Running, BodyError> {
         std::fs::create_dir_all(&self.config.log_dir)?;
+        if let Some(guest) = &self.config.guest {
+            let boot = std::fs::read(&self.config.initrd)?;
+            let guest = std::fs::read(guest)?;
+            std::fs::write(self.initrd(), with_guest(&boot, &guest))?;
+        }
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -315,6 +438,25 @@ impl VmBody {
             writer,
             mux: None,
         };
+        let spoken = self
+            .call(&mut running, Op::Ping, Duration::from_secs(30))?
+            .protocol
+            .unwrap_or(1);
+        if spoken != protocol::PROTOCOL {
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+            return Err(BodyError::Unavailable(format!(
+                "the VM's habitat-guest speaks protocol {spoken}, and this Habitat speaks {}. {}",
+                protocol::PROTOCOL,
+                match &self.config.guest {
+                    Some(path) => format!(
+                        "Rebuild {} with `cargo build --release -p habitat-guest --target x86_64-unknown-linux-musl`",
+                        path.display()
+                    ),
+                    None => "Update Habitat, or delete the image folder so the current image is downloaded".into(),
+                }
+            )));
+        }
         if let (Some(broker), Some(net)) = (self.config.network, net_stream) {
             net.set_nonblocking(false)?;
             self.call(
@@ -358,14 +500,18 @@ impl VmBody {
 /// Where the browser inside the VM listens for CDP.
 pub const BROWSER_PORT: u16 = 9222;
 
-/// Memory for a VM, in MiB, when the agent sets none. The image is unpacked
-/// into memory at boot (about 250 MiB, next to its 90 MiB compressed copy),
-/// so less than this does not boot.
-pub const DEFAULT_MEMORY_MIB: u32 = 768;
+/// Memory for a VM, in MiB, when the agent sets none. The system is read
+/// from its disk as needed; memory holds the programs that run, the
+/// workspace and whatever the agent writes outside it.
+pub const DEFAULT_MEMORY_MIB: u32 = 384;
 /// Memory for a VM that runs a browser: pages with a lot of JavaScript need it.
 pub const BROWSER_MEMORY_MIB: u32 = 1024;
-/// The least memory a VM may have: the image must fit.
-pub const MIN_MEMORY_MIB: u32 = 768;
+/// The least memory a VM may have. It boots with less, but leaves agents
+/// too little to work with.
+pub const MIN_MEMORY_MIB: u32 = 256;
+/// Images before 0.3.0 unpack the whole system into memory at boot and
+/// need at least this much.
+pub const OLD_IMAGE_MEMORY_MIB: u32 = 768;
 /// A sanity limit, so a typo does not ask for a terabyte.
 pub const MAX_MEMORY_MIB: u32 = 65536;
 
@@ -545,7 +691,9 @@ mod tests {
         VmConfig {
             qemu: "qemu-system-x86_64".into(),
             kernel: dir.join("vmlinuz"),
-            initrd: dir.join("initramfs.cpio.gz"),
+            initrd: dir.join("boot.cpio.gz"),
+            rootfs: Some(dir.join("rootfs,1.img")),
+            guest: None,
             accel: Accel::Whpx,
             memory_mib: 1024,
             cpus: 2,
@@ -564,6 +712,10 @@ mod tests {
         assert!(args.contains("-accel whpx"));
         assert!(args.contains("port=4242"));
         assert_eq!(args.matches("-serial").count(), 2);
+        assert!(
+            args.contains("rootfs,,1.img,if=virtio,format=raw,readonly=on"),
+            "the system disk is read-only, commas escaped: {args}"
+        );
         assert_eq!(body.isolation(), Isolation::MicroVm);
         assert_eq!(
             body.shell("echo hi").program,
@@ -574,6 +726,34 @@ mod tests {
             body.exec(&Exec::shell("true")),
             Err(BodyError::NotRunning)
         ));
+    }
+
+    #[test]
+    fn the_guest_is_appended_as_a_second_archive() {
+        let out = with_guest(b"gzip!", b"\x7fELF guest");
+        assert_eq!(&out[..5], b"gzip!");
+        let cpio = &out[8..];
+        assert!(cpio.starts_with(b"070701"), "starts aligned to 4 bytes");
+        // Header fields are 8 hex digits: mode is the second, size the seventh.
+        assert_eq!(&cpio[14..22], b"000081ED");
+        assert_eq!(&cpio[54..62], b"0000000A");
+        let text = String::from_utf8_lossy(cpio);
+        assert!(text.contains("habitat-guest\0"));
+        assert!(text.contains("\x7fELF guest"));
+        assert!(text.contains("TRAILER!!!"));
+        assert!(out.len().is_multiple_of(4));
+    }
+
+    #[test]
+    fn only_linux_programs_are_taken_as_the_guest() {
+        let dir = tempfile::tempdir().unwrap();
+        let elf = dir.path().join("elf");
+        let exe = dir.path().join("exe");
+        std::fs::write(&elf, b"\x7fELF...").unwrap();
+        std::fs::write(&exe, b"MZ...").unwrap();
+        assert!(is_linux_program(&elf));
+        assert!(!is_linux_program(&exe));
+        assert!(!is_linux_program(&dir.path().join("missing")));
     }
 
     #[test]

@@ -115,7 +115,7 @@ enum Command {
         #[arg(long, value_name = "BROWSER")]
         browser: Option<String>,
         /// Memory for its VM, in MiB. Defaults to the definition's `memory`,
-        /// else 768, or 1024 with `browser: lightpanda`.
+        /// else 384, or 1024 with `browser: lightpanda`.
         #[arg(long, value_name = "MIB")]
         memory: Option<u32>,
         /// Model to think with, for this run: `anthropic/<model>`, `openai/<model>`,
@@ -973,8 +973,18 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 }
             }
             let images = images_dir(root);
-            if images.join("vmlinuz").exists() && images.join("initramfs.cpio.gz").exists() {
-                println!("image  ready      {}", images.display());
+            let has = |f: &str| images.join(f).exists();
+            if has("vmlinuz") && (has("rootfs.img") || has("initramfs.cpio.gz")) {
+                let version = std::fs::read_to_string(images.join("VERSION"))
+                    .map(|v| v.trim().to_owned())
+                    .unwrap_or_else(|_| "built by hand".into());
+                println!("image  ready      {} ({version})", images.display());
+                match habitat_bodies::vm::find_guest() {
+                    Some(guest) if has("rootfs.img") => {
+                        println!("guest  this build {}", guest.display())
+                    }
+                    _ => println!("guest  the image's"),
+                }
             } else {
                 println!(
                     "image  missing    {}\n         downloaded on the first VM run ({})",
@@ -1284,6 +1294,10 @@ fn run_agent(
         let mut config = config;
         config.network = _proxy.as_ref().map(habitat_broker::Proxy::port);
         config.memory_mib = memory_mib;
+        if config.rootfs.is_none() && memory.is_none() {
+            // A hand-built image from before 0.3.0, with the whole system in memory.
+            config.memory_mib = memory_mib.max(habitat_bodies::vm::OLD_IMAGE_MEMORY_MIB);
+        }
         println!(
             "Starting a VM ({}, {} MiB, {})...",
             config.accel.name(),

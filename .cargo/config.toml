@@ -1,0 +1,6 @@
+# habitat-guest runs inside VMs, so it is built for Linux whatever the host:
+#   rustup target add x86_64-unknown-linux-musl
+#   cargo build --release -p habitat-guest --target x86_64-unknown-linux-musl
+# Rust's own linker makes this work on Windows and macOS without a C toolchain.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
