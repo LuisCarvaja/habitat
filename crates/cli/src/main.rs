@@ -273,6 +273,17 @@ enum Command {
         #[command(subcommand)]
         action: SecretAction,
     },
+    /// Keep agents on schedule: wake sleeping agents when their time comes
+    /// and run them, and retire agents whose lifetime ended. Runs until
+    /// stopped (Ctrl+C), checking every --interval seconds.
+    Daemon {
+        /// Check once and exit, for a scheduler such as cron or Task Scheduler.
+        #[arg(long)]
+        once: bool,
+        /// Seconds between checks.
+        #[arg(long, default_value_t = 60, value_name = "SECONDS")]
+        interval: u64,
+    },
     /// Show where agents can run on this machine: the host, and which VM
     /// backends are ready or what each one is missing.
     Bodies,
@@ -484,6 +495,14 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 "Limits:   ${:.2} budget, {} {days}",
                 manifest.limits.budget_usd, manifest.limits.ttl_days
             );
+            if !matches!(
+                manifest.state,
+                LifecycleState::Retired | LifecycleState::Moving
+            ) && let Some(end) =
+                when::lifetime_end(&history.lifetime_start()?, manifest.limits.ttl_days)
+            {
+                println!("Ends:     {}", when::format(end));
+            }
             println!("Mind:     {}", manifest.mind.as_deref().unwrap_or("(none)"));
             match history.instructions()? {
                 Some(text) => {
@@ -902,6 +921,24 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 }
             }
         }
+        Command::Daemon { once, interval } => {
+            if !once {
+                daemon_log(
+                    root,
+                    &format!(
+                        "daemon started: checking {} every {interval}s",
+                        root.display()
+                    ),
+                );
+            }
+            loop {
+                daemon_tick(root);
+                if once {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(interval.max(5)));
+            }
+        }
         Command::Bodies => {
             use habitat_bodies::Body;
             let host = habitat_bodies::HostBody::new(root);
@@ -1013,7 +1050,16 @@ fn run_agent(
     limits: RunLimits,
     allow_domains: Vec<String>,
 ) -> Result<ExitCode, Box<dyn Error>> {
+    if end_if_expired(root, name)? {
+        let history = History::open(root, name)?;
+        println!(
+            "`{name}` reached the end of its lifetime and retired. Its legacy: {}\nGive it a new goal (and a new lifetime) with `habitat mutate {name} --goal ... --done ...`.",
+            history.dir().join("legacy.md").display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     let history = History::open(root, name)?;
+    let _lock = lock_run(&history)?;
     let manifest = history.manifest()?;
     let mut history = history;
     match manifest.state {
@@ -1572,6 +1618,126 @@ fn refuse_if(
     Ok(())
 }
 
+/// One pass of the daemon: retire agents past their lifetime, then run
+/// sleeping agents whose wake time has come. One agent's failure never stops
+/// the others.
+fn daemon_tick(root: &std::path::Path) {
+    let names = match History::list(root) {
+        Ok(names) => names,
+        Err(e) => {
+            daemon_log(root, &format!("cannot list agents: {e}"));
+            return;
+        }
+    };
+    for name in names {
+        match end_if_expired(root, &name) {
+            Ok(true) => {
+                daemon_log(root, &format!("`{name}` retired: its lifetime ended"));
+                continue;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                daemon_log(root, &format!("`{name}`: {e}"));
+                continue;
+            }
+        }
+        let due = History::open(root, &name)
+            .and_then(|h| h.manifest())
+            .map(|m| {
+                m.state == LifecycleState::Sleeping
+                    && m.wake_at.as_deref().is_none_or(when::has_passed)
+            })
+            .unwrap_or(false);
+        if !due {
+            continue;
+        }
+        daemon_log(root, &format!("`{name}` wakes up"));
+        let limits = RunLimits {
+            max_steps: None,
+            compact_at: None,
+            reasoning: None,
+            body: None,
+        };
+        match run_agent(root, &name, None, None, None, limits, Vec::new()) {
+            Ok(code) if code == ExitCode::SUCCESS => {
+                daemon_log(root, &format!("`{name}` finished its run"));
+            }
+            Ok(_) => daemon_log(
+                root,
+                &format!("`{name}` stopped early; see `habitat log {name}`"),
+            ),
+            Err(e) => daemon_log(root, &format!("`{name}` failed: {e}")),
+        }
+    }
+}
+
+/// Prints a line with the time, and appends it to `daemon.log` in the
+/// Habitat home.
+fn daemon_log(root: &std::path::Path, message: &str) {
+    let line = format!("{}  {message}", when::format(when::now()));
+    println!("{line}");
+    let path = root.parent().unwrap_or(root).join("daemon.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes());
+    }
+}
+
+/// Retires the agent if its lifetime (`ttl_days` since birth or its last
+/// new goal) is over. Returns whether it did.
+fn end_if_expired(root: &std::path::Path, name: &str) -> Result<bool, Box<dyn Error>> {
+    let mut history = History::open(root, name)?;
+    let manifest = history.manifest()?;
+    if matches!(
+        manifest.state,
+        LifecycleState::Retired | LifecycleState::Moving
+    ) {
+        return Ok(false);
+    }
+    let start = history.lifetime_start()?;
+    if !when::lifetime_over(&start, manifest.limits.ttl_days, when::now()) {
+        return Ok(false);
+    }
+    let _lock = lock_run(&history)?;
+    let legacy = lifecycle::compose_legacy(
+        &manifest,
+        &history.records()?,
+        Ending::LifetimeEnded(manifest.limits.ttl_days),
+        &history.dir().join("workspace"),
+        &when::format(when::now()),
+    );
+    history.retire(&legacy)?;
+    Grants::open(&grants_path(root))?.revoke(&mut history, None, "its lifetime ended")?;
+    Ok(true)
+}
+
+/// Holds `run.lock` in the agent's folder while it runs, so a manual run and
+/// the daemon never run the same agent at once. The operating system
+/// releases the lock if the process dies.
+fn lock_run(history: &History) -> Result<std::fs::File, Box<dyn Error>> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(history.dir().join("run.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "`{}` is already running (in another terminal or the daemon)",
+            history
+                .dir()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("agent")
+        )
+        .into()),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
 /// VM images: `images/x86_64` in the Habitat home.
 fn images_dir(root: &std::path::Path) -> PathBuf {
     root.parent().unwrap_or(root).join("images").join("x86_64")
@@ -1675,10 +1841,10 @@ fn decode_text(bytes: &[u8]) -> String {
 
 /// The passphrase from `HABITAT_PASSPHRASE`, or asked for without echo.
 fn read_passphrase(confirm: bool) -> Result<bundle::SecretString, Box<dyn Error>> {
-    if let Ok(passphrase) = std::env::var("HABITAT_PASSPHRASE") {
-        if !passphrase.is_empty() {
-            return Ok(passphrase.into());
-        }
+    if let Ok(passphrase) = std::env::var("HABITAT_PASSPHRASE")
+        && !passphrase.is_empty()
+    {
+        return Ok(passphrase.into());
     }
     let first = rpassword::prompt_password("Passphrase: ").map_err(|e| {
         format!("cannot ask for a passphrase ({e}); set HABITAT_PASSPHRASE or use --recipient")
@@ -1849,6 +2015,92 @@ mod tests {
             mind: Some("nonsense".into()),
         };
         assert!(execute(bad, root.path()).is_err());
+    }
+
+    #[test]
+    fn the_daemon_wakes_due_agents_and_ends_lifetimes() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agents");
+        let make = |name: &str, ttl_days: u32| {
+            History::create(
+                &root,
+                name,
+                habitat_core::Goal {
+                    objective: "o".into(),
+                    done_when: "d".into(),
+                },
+                habitat_core::Limits {
+                    budget_usd: 1.0,
+                    ttl_days,
+                },
+            )
+            .unwrap()
+        };
+        let mut due = make("due", 30);
+        due.sleep("2000-01-01T00:00:00Z", Some("long ago")).unwrap();
+        let mut later = make("later", 30);
+        later.sleep("2999-01-01T00:00:00Z", None).unwrap();
+        make("old", 0);
+
+        assert_eq!(
+            execute(
+                Command::Daemon {
+                    once: true,
+                    interval: 60
+                },
+                &root
+            )
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
+        let state = |name: &str| {
+            History::open(&root, name)
+                .unwrap()
+                .manifest()
+                .unwrap()
+                .state
+        };
+        // Woken and run; it has no mind, so the run stops right away.
+        assert_ne!(state("due"), LifecycleState::Sleeping);
+        assert_eq!(state("later"), LifecycleState::Sleeping);
+        assert_eq!(state("old"), LifecycleState::Retired);
+        let legacy = std::fs::read_to_string(root.join("old/legacy.md")).unwrap();
+        assert!(legacy.contains("lifetime ended"), "{legacy}");
+        let log = std::fs::read_to_string(home.path().join("daemon.log")).unwrap();
+        assert!(
+            log.contains("`due` wakes up") && log.contains("`old` retired"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn an_agent_never_runs_twice_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agents");
+        let history = History::create(
+            &root,
+            "solo",
+            habitat_core::Goal {
+                objective: "o".into(),
+                done_when: "d".into(),
+            },
+            habitat_core::Limits {
+                budget_usd: 1.0,
+                ttl_days: 30,
+            },
+        )
+        .unwrap();
+        let held = lock_run(&history).unwrap();
+        let limits = RunLimits {
+            max_steps: None,
+            compact_at: None,
+            reasoning: None,
+            body: None,
+        };
+        let err = run_agent(&root, "solo", None, None, None, limits, Vec::new()).unwrap_err();
+        assert!(err.to_string().contains("already running"), "{err}");
+        drop(held);
+        assert!(lock_run(&history).is_ok(), "the lock is released");
     }
 
     #[test]

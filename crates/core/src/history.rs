@@ -132,10 +132,10 @@ impl History {
         let mut names = Vec::new();
         for entry in fs::read_dir(root)? {
             let path = entry?.path();
-            if path.join(MANIFEST_FILE).exists() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    names.push(name.to_owned());
-                }
+            if path.join(MANIFEST_FILE).exists()
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+            {
+                names.push(name.to_owned());
             }
         }
         names.sort();
@@ -265,6 +265,19 @@ impl History {
         manifest.state = LifecycleState::Working;
         manifest.wake_at = None;
         write_manifest(&self.dir, &manifest)
+    }
+
+    /// When the current lifetime started: the last new goal (`mutated`), or
+    /// birth. A new goal gives the agent a new lifetime of `ttl_days`.
+    pub fn lifetime_start(&self) -> Result<String, CoreError> {
+        let records = self.records()?;
+        Ok(records
+            .iter()
+            .rev()
+            .find(|r| matches!(r.entry, LogEntry::Mutated { .. }))
+            .or_else(|| records.first())
+            .map(|r| r.at.clone())
+            .unwrap_or_else(now))
     }
 
     /// Retires the agent, recording its legacy in the log and in `legacy.md`.

@@ -53,6 +53,18 @@ pub fn has_passed(at: &str) -> bool {
     OffsetDateTime::parse(at, &Rfc3339).map_or(true, |t| t <= now())
 }
 
+/// When a lifetime of `days` that started at `since` (RFC 3339) ends.
+pub fn lifetime_end(since: &str, days: u32) -> Option<OffsetDateTime> {
+    let start = OffsetDateTime::parse(since, &Rfc3339).ok()?;
+    Some(start + time::Duration::days(i64::from(days)))
+}
+
+/// Whether a lifetime of `days` that started at `since` is over at `at`.
+/// An unreadable start never ends a lifetime: retiring is not undone lightly.
+pub fn lifetime_over(since: &str, days: u32, at: OffsetDateTime) -> bool {
+    lifetime_end(since, days).is_some_and(|end| end <= at)
+}
+
 fn invalid(input: &str) -> CoreError {
     CoreError::Corrupt(format!(
         "`{input}` is not a time: use 2026-12-05T08:00:00Z, 2026-12-05, or a duration such as 30m, 2h, 3d, 1w"
@@ -62,6 +74,14 @@ fn invalid(input: &str) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifetimes_end_after_their_days() {
+        let at = OffsetDateTime::parse("2026-12-10T00:00:00Z", &Rfc3339).unwrap();
+        assert!(lifetime_over("2026-12-01T00:00:00Z", 9, at));
+        assert!(!lifetime_over("2026-12-01T00:00:00Z", 10, at));
+        assert!(!lifetime_over("not a time", 0, at));
+    }
     use time::macros::datetime;
 
     #[test]

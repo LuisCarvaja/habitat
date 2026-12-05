@@ -136,10 +136,10 @@ impl Tool for WebFetch {
     fn call(&self, _: &StepContext, input: &Value) -> Result<Value, String> {
         let url = input["url"].as_str().ok_or("`url` is required")?;
         let host = host_of(url).ok_or("only http:// and https:// URLs are allowed")?;
-        if let Some(policy) = &self.egress {
-            if !policy.permits(&host) {
-                return Err(format!("{host} is not in this agent's allowed domains"));
-            }
+        if let Some(policy) = &self.egress
+            && !policy.permits(&host)
+        {
+            return Err(format!("{host} is not in this agent's allowed domains"));
         }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -346,12 +346,12 @@ pub fn html_to_text(html: &str, base: Option<&str>) -> String {
                 link = attribute(&html[i..end], "href")
                     .and_then(|href| resolve(base, &decode(&href)))
                     .map(|url| (url, out.len()));
-            } else if tag.starts_with("</a") {
-                if let Some((url, start)) = link.take() {
-                    let text = out[start..].trim();
-                    if !text.is_empty() && text != url {
-                        out.push_str(&format!(" ({url})"));
-                    }
+            } else if tag.starts_with("</a")
+                && let Some((url, start)) = link.take()
+            {
+                let text = out[start..].trim();
+                if !text.is_empty() && text != url {
+                    out.push_str(&format!(" ({url})"));
                 }
             }
             if [

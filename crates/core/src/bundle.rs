@@ -110,10 +110,10 @@ pub fn move_out(
     if out.exists() {
         return Err(CoreError::AlreadyExists(out.display().to_string()));
     }
-    if let Seal::Recipients(keys) = seal {
-        if keys.is_empty() {
-            return Err(CoreError::Crypto("no public key to encrypt to".into()));
-        }
+    if let Seal::Recipients(keys) = seal
+        && keys.is_empty()
+    {
+        return Err(CoreError::Crypto("no public key to encrypt to".into()));
     }
     let to = format!(
         "bundle:{}",
@@ -385,10 +385,10 @@ fn unpack_entry<R: Read>(
 fn state_before_move(history: &History) -> Result<LifecycleState, CoreError> {
     let mut state = LifecycleState::Born;
     for record in history.records()? {
-        if let LogEntry::State { state: s } = record.entry {
-            if s != LifecycleState::Moving {
-                state = s;
-            }
+        if let LogEntry::State { state: s } = record.entry
+            && s != LifecycleState::Moving
+        {
+            state = s;
         }
     }
     Ok(state)

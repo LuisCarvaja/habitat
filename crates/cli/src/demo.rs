@@ -268,12 +268,11 @@ fn summarize(prices: &[Value]) -> String {
 /// same thing twice.
 fn write_report_once(ctx: &StepContext, path: &PathBuf, summary: &str) -> Result<Value, String> {
     let marker = format!("<!-- habitat:{} -->", ctx.idempotency_key);
-    if ctx.resumed {
-        if let Ok(existing) = fs::read_to_string(path) {
-            if existing.contains(&marker) {
-                return Ok(json!({ "path": path.display().to_string(), "already_written": true }));
-            }
-        }
+    if ctx.resumed
+        && let Ok(existing) = fs::read_to_string(path)
+        && existing.contains(&marker)
+    {
+        return Ok(json!({ "path": path.display().to_string(), "already_written": true }));
     }
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;

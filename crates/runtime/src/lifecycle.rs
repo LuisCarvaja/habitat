@@ -84,6 +84,8 @@ pub enum Ending<'a> {
     GoalMet(&'a str),
     /// Its owner retired it.
     RetiredByOwner(Option<&'a str>),
+    /// Its lifetime of this many days ended before it met its goal.
+    LifetimeEnded(u32),
 }
 
 /// Writes the agent's legacy as Markdown.
@@ -120,6 +122,10 @@ pub fn compose_legacy(
         Ending::GoalMet(summary) => format!("**Goal met.** {summary}"),
         Ending::RetiredByOwner(Some(reason)) => format!("**Retired by its owner.** {reason}"),
         Ending::RetiredByOwner(None) => "**Retired by its owner** before meeting its goal.".into(),
+        Ending::LifetimeEnded(days) => format!(
+            "**Its lifetime ended** after {days} day{} without meeting its goal.",
+            if days == 1 { "" } else { "s" }
+        ),
     };
 
     let mut out = format!(

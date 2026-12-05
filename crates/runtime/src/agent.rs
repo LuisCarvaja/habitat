@@ -352,11 +352,11 @@ pub fn run(
                     })
                 })?;
                 // Only a sleep taken now ends the run; a replayed one already happened.
-                if !outcome.was_replayed() {
-                    if let Some(until) = outcome.value()["sleeping_until"].as_str() {
-                        let reason = input["reason"].as_str().map(str::to_owned);
-                        asleep = Some((until.to_owned(), reason));
-                    }
+                if !outcome.was_replayed()
+                    && let Some(until) = outcome.value()["sleeping_until"].as_str()
+                {
+                    let reason = input["reason"].as_str().map(str::to_owned);
+                    asleep = Some((until.to_owned(), reason));
                 }
                 outcome
             } else if (call.name == memory::SAVE || call.name == memory::FORGET)
