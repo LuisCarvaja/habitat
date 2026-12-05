@@ -27,6 +27,19 @@ Because the history lives apart from the body, an agent can:
 - **Sleep** for days without holding any compute, then wake on a schedule or event.
 - **Retire** when its goal is met, leaving a readable legacy and revoking its secrets.
 
+## Install
+
+```powershell
+irm https://habitat-ai-labs.github.io/habitat/install.ps1 | iex       # Windows
+```
+
+```bash
+curl -fsSL https://habitat-ai-labs.github.io/habitat/install.sh | sh  # macOS, Linux
+```
+
+Then `habitat bodies` shows what your machine can run. Details and building
+from source: [Installation](https://habitat-ai-labs.github.io/habitat/getting-started/installation/).
+
 ## What it looks like
 
 Documentation: **https://habitat-ai-labs.github.io/habitat/** (sources in [docs/](docs/)).

@@ -39,6 +39,16 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+## Releases
+
+- **Habitat:** set `version` in `Cargo.toml`, merge, and push a tag `vX.Y.Z`
+  with the same version. The `Release` workflow builds `habitat` for
+  Windows, Linux and macOS, with `habitat-guest`, and publishes them; the
+  install scripts in `docs/` download the latest release.
+- **VM image:** only when the system changes (Ubuntu, tools, Lightpanda):
+  raise `IMAGE_VERSION` in `crates/bodies/src/image.rs` and push a tag
+  `image-vX.Y.Z`. The `VM image` workflow builds, boots and publishes it.
+
 ## Pull requests
 
 - Keep pull requests small and focused on one change.

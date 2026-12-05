@@ -1,19 +1,57 @@
 # Installation
 
-Habitat is built from source for now; installers for macOS, Linux and
-Windows will follow.
+## Install
 
-## Build
+=== "Windows"
 
-You need [Rust](https://rustup.rs) and Git.
+    In PowerShell:
+
+    ```powershell
+    irm https://habitat-ai-labs.github.io/habitat/install.ps1 | iex
+    ```
+
+    It installs Habitat in `%LOCALAPPDATA%\Programs\habitat`, adds it to
+    your PATH, and installs QEMU with winget if it is missing.
+
+=== "macOS"
+
+    ```bash
+    curl -fsSL https://habitat-ai-labs.github.io/habitat/install.sh | sh
+    ```
+
+    It installs Habitat in `~/.local/bin`, and QEMU with Homebrew if it is
+    missing. VMs need an Intel Mac for now; on Apple silicon agents run on
+    the host (`--body host`).
+
+=== "Linux (x86-64)"
+
+    ```bash
+    curl -fsSL https://habitat-ai-labs.github.io/habitat/install.sh | sh
+    ```
+
+    It installs Habitat in `~/.local/bin` and says how to install QEMU.
+
+Run the same command again to update. Every download is checked against the
+release's `SHA256SUMS`. To pin a version, set `HABITAT_VERSION=v0.1.0` first.
+
+Each release also has the archives, to install by hand: `habitat` (or
+`habitat.exe`) and `habitat-guest`, the Linux program Habitat puts in every
+VM, which goes next to `habitat` or in `../lib/habitat` from it.
+
+### From source
+
+You need [Rust](https://rustup.rs) and Git:
 
 ```bash
 git clone https://github.com/habitat-ai-labs/habitat
 cd habitat
-cargo run -q -- --help
+cargo install --path crates/cli
+rustup target add x86_64-unknown-linux-musl
+cargo build --release -p habitat-guest --target x86_64-unknown-linux-musl
 ```
 
-In these docs, `habitat` means `cargo run -q --` inside the repository.
+Without the guest build, VMs use the one in the downloaded image. Inside the
+repository, `cargo run -q --` works in place of `habitat`.
 
 ## Choose a model
 
@@ -50,7 +88,7 @@ your platform's hypervisor:
     Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
     ```
 
-    Install QEMU and open a new terminal:
+    The installer sets up QEMU; to do it yourself, then open a new terminal:
 
     ```powershell
     winget install SoftwareFreedomConservancy.QEMU
