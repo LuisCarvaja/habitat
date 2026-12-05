@@ -15,6 +15,12 @@ use std::io::{BufRead, Write};
 /// Printed by the guest when it is ready.
 pub const READY: &str = "habitat-guest ready";
 
+/// The protocol's version. The guest reports it in its answer to
+/// [`Op::Ping`]; the host refuses a guest that speaks another one. A guest
+/// that reports none speaks version 1. Raise it when a change breaks either
+/// side.
+pub const PROTOCOL: u32 = 1;
+
 /// A request from the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
@@ -105,6 +111,9 @@ pub struct Response {
     /// `get`: the workspace as tar, base64.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tar: Option<String>,
+    /// `ping`: the guest's [`PROTOCOL`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u32>,
 }
 
 /// Encodes bytes for the wire.

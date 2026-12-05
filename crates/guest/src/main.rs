@@ -132,7 +132,13 @@ fn handle(body: &HostBody, workspace: &Path, request: Request) -> Response {
         ..Response::default()
     };
     match request.op {
-        Op::Ping | Op::Shutdown => Response {
+        Op::Ping => Response {
+            id,
+            ok: true,
+            protocol: Some(protocol::PROTOCOL),
+            ..Response::default()
+        },
+        Op::Shutdown => Response {
             id,
             ok: true,
             ..Response::default()
