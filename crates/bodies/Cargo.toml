@@ -19,6 +19,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+habitat-broker.workspace = true
 
 [lints]
 workspace = true

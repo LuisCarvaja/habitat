@@ -56,6 +56,14 @@ pub enum Op {
     },
     /// Returns the workspace as a tar archive.
     Get,
+    /// Starts the network tunnel: a proxy at `listen` inside the VM, carried
+    /// over the serial port at `port` to the host's broker.
+    Network {
+        /// Serial device, such as `/dev/ttyS2`.
+        port: String,
+        /// Address to listen on, such as `127.0.0.1:3128`.
+        listen: String,
+    },
     /// Powers the VM off.
     Shutdown,
 }

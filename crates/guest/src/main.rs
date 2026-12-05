@@ -65,6 +65,26 @@ fn serve(input: impl Read, mut output: impl Write, workspace: &Path) -> std::io:
     Ok(())
 }
 
+/// Opens the serial port in raw mode and serves the proxy tunnel on it.
+fn start_network(port: &str, listen: &str) -> std::io::Result<()> {
+    let status = std::process::Command::new("stty")
+        .args(["-F", port, "raw", "-echo"])
+        .status()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!("stty failed on {port}")));
+    }
+    let serial = OpenOptions::new().read(true).write(true).open(port)?;
+    let serial_in = serial.try_clone()?;
+    // Bound before answering, so the first command can use the proxy.
+    let listener = std::net::TcpListener::bind(listen)?;
+    std::thread::spawn(move || {
+        if let Err(e) = habitat_bodies::netmux::serve_guest(serial_in, serial, listener) {
+            eprintln!("habitat-guest: network tunnel stopped: {e}");
+        }
+    });
+    Ok(())
+}
+
 fn handle(body: &HostBody, workspace: &Path, request: Request) -> Response {
     let id = request.id;
     let fail = |error: String| Response {
@@ -122,6 +142,14 @@ fn handle(body: &HostBody, workspace: &Path, request: Request) -> Response {
                 ..Response::default()
             },
             Err(e) => fail(e),
+        },
+        Op::Network { port, listen } => match start_network(&port, &listen) {
+            Ok(()) => Response {
+                id,
+                ok: true,
+                ..Response::default()
+            },
+            Err(e) => fail(format!("cannot start the network tunnel: {e}")),
         },
         Op::Get => match protocol::pack(workspace) {
             Ok(bytes) => Response {

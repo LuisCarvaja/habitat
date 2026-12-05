@@ -86,6 +86,9 @@ pub struct VmConfig {
     pub boot_timeout: Duration,
     /// Where the kernel console and QEMU's own messages are written.
     pub log_dir: PathBuf,
+    /// The broker's proxy port. With it, programs in the VM reach the
+    /// network through a tunnel to that proxy; without it, not at all.
+    pub network: Option<u16>,
 }
 
 impl VmConfig {
@@ -118,6 +121,7 @@ impl VmConfig {
             cpus: 2,
             boot_timeout: Duration::from_secs(120),
             log_dir: log_dir.to_owned(),
+            network: None,
         })
     }
 }
@@ -163,8 +167,9 @@ impl VmBody {
         }
     }
 
-    /// The QEMU arguments for a control socket on `port`.
-    pub fn qemu_args(&self, port: u16) -> Vec<String> {
+    /// The QEMU arguments for a control socket on `port`, and a network
+    /// tunnel socket on `net` when the VM has network.
+    pub fn qemu_args(&self, port: u16, net: Option<u16>) -> Vec<String> {
         let c = &self.config;
         let console = c.log_dir.join("vm-console.log");
         vec![
@@ -198,6 +203,16 @@ impl VmBody {
             "-serial".into(),
             "chardev:control".into(),
         ]
+        .into_iter()
+        .chain(net.into_iter().flat_map(|net| {
+            [
+                "-chardev".to_owned(),
+                format!("socket,id=net,host=127.0.0.1,port={net}"),
+                "-serial".to_owned(),
+                "chardev:net".to_owned(),
+            ]
+        }))
+        .collect()
     }
 
     fn boot(&self) -> Result<Running, BodyError> {
@@ -205,10 +220,22 @@ impl VmBody {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
+        let net_listener = match self.config.network {
+            Some(_) => {
+                let l = TcpListener::bind("127.0.0.1:0")?;
+                l.set_nonblocking(true)?;
+                Some(l)
+            }
+            None => None,
+        };
+        let net_port = match &net_listener {
+            Some(l) => Some(l.local_addr()?.port()),
+            None => None,
+        };
         let qemu_log = self.config.log_dir.join("vm-qemu.log");
         let log_file = std::fs::File::create(&qemu_log)?;
         let mut child = Command::new(&self.config.qemu)
-            .args(self.qemu_args(port))
+            .args(self.qemu_args(port, net_port))
             .stdin(Stdio::null())
             .stdout(log_file.try_clone()?)
             .stderr(log_file)
@@ -228,9 +255,24 @@ impl VmBody {
                 log.trim().lines().last().unwrap_or("nothing")
             ))
         };
+        let mut net_stream: Option<TcpStream> = None;
         let stream = loop {
+            if let (Some(l), None) = (&net_listener, &net_stream) {
+                match l.accept() {
+                    Ok((s, _)) => net_stream = Some(s),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
             match listener.accept() {
-                Ok((stream, _)) => break stream,
+                Ok((stream, _)) if net_listener.is_none() || net_stream.is_some() => break stream,
+                Ok((stream, _)) => {
+                    // Wait for the network socket too.
+                    let l = net_listener.as_ref().ok_or(BodyError::NotRunning)?;
+                    l.set_nonblocking(false)?;
+                    net_stream = Some(l.accept()?.0);
+                    break stream;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e.into()),
             }
@@ -266,11 +308,24 @@ impl VmBody {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok(Running {
+        let mut running = Running {
             child,
             reader,
             writer,
-        })
+        };
+        if let (Some(broker), Some(net)) = (self.config.network, net_stream) {
+            net.set_nonblocking(false)?;
+            self.call(
+                &mut running,
+                Op::Network {
+                    port: "/dev/ttyS2".into(),
+                    listen: crate::netmux::GUEST_PROXY.into(),
+                },
+                Duration::from_secs(30),
+            )?;
+            std::thread::spawn(move || crate::netmux::serve_host(net, broker));
+        }
+        Ok(running)
     }
 
     fn call(
@@ -295,6 +350,22 @@ impl VmBody {
             }
             return Ok(response);
         }
+    }
+}
+
+impl VmBody {
+    /// The environment for a command: with network, the proxy variables
+    /// most tools read.
+    fn env(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        if self.config.network.is_some() {
+            let proxy = format!("http://{}", crate::netmux::GUEST_PROXY);
+            for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+                env.push((key.to_owned(), proxy.clone()));
+            }
+        }
+        env.extend(extra.iter().cloned());
+        env
     }
 }
 
@@ -364,7 +435,7 @@ impl Body for VmBody {
                     .dir
                     .as_ref()
                     .map(|d| d.display().to_string().replace('\\', "/")),
-                env: exec.env.clone(),
+                env: self.env(&exec.env),
                 stdin: exec.stdin.as_deref().map(protocol::encode),
                 timeout_ms: exec.timeout.as_millis() as u64,
             },
@@ -433,6 +504,7 @@ mod tests {
             cpus: 2,
             boot_timeout: Duration::from_secs(5),
             log_dir: dir.to_owned(),
+            network: None,
         }
     }
 
@@ -440,7 +512,7 @@ mod tests {
     fn the_vm_has_no_network_and_two_serial_ports() {
         let dir = tempfile::tempdir().unwrap();
         let body = VmBody::new(config(dir.path()), dir.path().join("ws"));
-        let args = body.qemu_args(4242).join(" ");
+        let args = body.qemu_args(4242, None).join(" ");
         assert!(args.contains("-nic none"));
         assert!(args.contains("-accel whpx"));
         assert!(args.contains("port=4242"));
@@ -504,5 +576,50 @@ mod tests {
             "no network card"
         );
         body.stop().unwrap();
+    }
+
+    /// Boots a VM with network through a broker. Needs QEMU and an image.
+    #[test]
+    #[ignore = "boots a VM; run with HABITAT_TEST_VM_IMAGES=<dir> cargo test -- --ignored"]
+    fn a_real_vm_reaches_only_what_the_broker_allows() {
+        use std::io::{Read, Write};
+        let images = PathBuf::from(std::env::var("HABITAT_TEST_VM_IMAGES").unwrap());
+        // A web server on the host, and a broker that allows only it.
+        let site = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site_port = site.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in site.incoming() {
+                let mut s = s.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\nhello agent");
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("egress.jsonl");
+        let mut proxy_config =
+            habitat_broker::ProxyConfig::new(habitat_broker::EgressPolicy::allow(["127.0.0.1"]));
+        proxy_config.log = Some(log.clone());
+        let proxy = habitat_broker::Proxy::start(proxy_config).unwrap();
+        let mut config = VmConfig::find(&images, dir.path()).unwrap();
+        config.boot_timeout = Duration::from_secs(300);
+        config.network = Some(proxy.port());
+        let mut body = VmBody::new(config, dir.path().join("ws"));
+        body.start().unwrap();
+        let ok = body
+            .exec(&body.shell(&format!("wget -q -O - http://127.0.0.1:{site_port}/")))
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&ok.stdout), "hello agent", "{ok:?}");
+        let blocked = body
+            .exec(&body.shell("wget -q -O - http://example.com/ 2>&1; echo exit=$?"))
+            .unwrap();
+        let text = String::from_utf8_lossy(&blocked.stdout);
+        assert!(!text.contains("exit=0"), "{text}");
+        body.stop().unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.contains("\"host\":\"example.com\"") && logged.contains("\"allowed\":false"),
+            "{logged}"
+        );
     }
 }

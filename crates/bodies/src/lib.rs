@@ -21,6 +21,7 @@
 mod detect;
 mod host;
 pub mod image;
+pub mod netmux;
 pub mod protocol;
 mod vm;
 

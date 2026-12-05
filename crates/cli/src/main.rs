@@ -20,6 +20,7 @@ use habitat_core::definition::AgentDefinition;
 use habitat_core::grants::{Grants, Permission};
 use habitat_core::history::{History, Record};
 use habitat_core::keys::{self, Recipient as KeyRecipient};
+use habitat_core::secrets::Secrets;
 use habitat_core::when;
 use habitat_core::{CoreError, Goal, LifecycleState, Limits, LogEntry};
 use habitat_runtime::Runner;
@@ -241,6 +242,10 @@ enum Command {
         /// Read and write files in this folder. Repeat for several.
         #[arg(long, value_name = "DIR")]
         write: Vec<PathBuf>,
+        /// Let the broker use this secret from `habitat secret` in the agent's
+        /// requests to the secret's domains. Repeat for several.
+        #[arg(long, value_name = "NAME")]
+        secret: Vec<String>,
     },
     /// Take permissions back. Without options, takes them all.
     Revoke {
@@ -258,10 +263,42 @@ enum Command {
         /// A folder given with --write.
         #[arg(long, value_name = "DIR")]
         write: Vec<PathBuf>,
+        /// A secret given with --secret.
+        #[arg(long, value_name = "NAME")]
+        secret: Vec<String>,
+    },
+    /// Manage this machine's secrets: where their values come from and which
+    /// domains they may be sent to. Values are never stored by Habitat.
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
     },
     /// Show where agents can run on this machine: the host, and which VM
     /// backends are ready or what each one is missing.
     Bodies,
+}
+
+#[derive(Debug, Subcommand)]
+enum SecretAction {
+    /// Add or replace a secret, read from an environment variable when an
+    /// agent runs.
+    Set {
+        /// Name agents use, for example `github`.
+        name: String,
+        /// Environment variable holding the value, for example `GITHUB_TOKEN`.
+        #[arg(long, value_name = "VAR")]
+        env: String,
+        /// Domain it may be sent to (and its subdomains). Repeat for several.
+        #[arg(long = "domain", value_name = "DOMAIN", required = true)]
+        domains: Vec<String>,
+    },
+    /// List secrets, whether their value is available now, and their domains.
+    List,
+    /// Remove a secret from the registry.
+    Remove {
+        /// Name of the secret.
+        name: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -760,6 +797,7 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             browser,
             read,
             write,
+            secret,
         } => {
             let mut history = History::open(root, &name)?;
             let manifest = history.manifest()?;
@@ -768,10 +806,17 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
                 &[LifecycleState::Retired, LifecycleState::Moving],
                 "grant permissions to",
             )?;
-            let wanted = permissions(shell, browser, &read, &write)?;
+            let registry = Secrets::open(&secrets_path(root))?;
+            if let Some(unknown) = secret.iter().find(|s| registry.get(s).is_none()) {
+                return Err(format!(
+                    "no secret `{unknown}` on this machine; add it with `habitat secret set {unknown} --env VAR --domain DOMAIN`"
+                )
+                .into());
+            }
+            let wanted = permissions(shell, browser, &read, &write, &secret)?;
             if wanted.is_empty() {
                 return Err(
-                    "say what to grant: --shell, --browser, --read DIR or --write DIR".into(),
+                    "say what to grant: --shell, --browser, --read DIR, --write DIR or --secret NAME".into(),
                 );
             }
             let mut grants = Grants::open(&grants_path(root))?;
@@ -793,9 +838,10 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             browser,
             read,
             write,
+            secret,
         } => {
             let mut history = History::open(root, &name)?;
-            let wanted = permissions(shell, browser, &read, &write)?;
+            let wanted = permissions(shell, browser, &read, &write, &secret)?;
             let mut grants = Grants::open(&grants_path(root))?;
             let which = (!wanted.is_empty()).then_some(wanted.as_slice());
             let removed = grants.revoke(&mut history, which, "revoked by its owner")?;
@@ -804,6 +850,56 @@ fn execute(command: Command, root: &std::path::Path) -> Result<ExitCode, Box<dyn
             }
             for permission in &removed {
                 println!("revoked  {permission}");
+            }
+        }
+        Command::Secret { action } => {
+            let mut registry = Secrets::open(&secrets_path(root))?;
+            match action {
+                SecretAction::Set { name, env, domains } => {
+                    let source = habitat_core::SecretRef::parse(&format!("secret://env/{env}"))?;
+                    registry.set(&name, source, domains)?;
+                    let spec = registry.get(&name).ok_or("secret not saved")?;
+                    println!(
+                        "secret `{name}`: from ${env}, only to {}",
+                        spec.domains.join(", ")
+                    );
+                    if spec.value().is_none() {
+                        eprintln!(
+                            "note: ${env} is not set in this terminal; set it before running agents."
+                        );
+                    }
+                    println!("Give it to an agent with `habitat grant <agent> --secret {name}`.");
+                }
+                SecretAction::List => {
+                    let mut any = false;
+                    for (name, spec) in registry.all() {
+                        any = true;
+                        println!(
+                            "{name:<16} {:<28} {:<9} {}",
+                            spec.source.0.trim_start_matches("secret://env/").to_owned() + " (env)",
+                            if spec.value().is_some() {
+                                "set"
+                            } else {
+                                "not set"
+                            },
+                            spec.domains.join(", ")
+                        );
+                    }
+                    if !any {
+                        println!(
+                            "No secrets. Add one with `habitat secret set NAME --env VAR --domain DOMAIN`."
+                        );
+                    }
+                }
+                SecretAction::Remove { name } => {
+                    if registry.remove(&name)? {
+                        println!(
+                            "secret `{name}` removed; agents granted it can no longer use it."
+                        );
+                    } else {
+                        println!("no secret `{name}`.");
+                    }
+                }
             }
         }
         Command::Bodies => {
@@ -978,29 +1074,97 @@ fn run_agent(
         allow_domains
     };
     let egress = (!domains.is_empty() && !domains.iter().any(|d| d == "*"))
-        .then(|| EgressPolicy::allow(domains));
+        .then(|| EgressPolicy::allow(domains.clone()));
     let allowed_tools = definition.tools.clone();
     let kind = limits
         .body
         .clone()
         .or_else(|| definition.runs_in.clone())
         .unwrap_or_else(|| "vm".into());
-    let body_fact = if kind == "vm" {
-        "your own Linux VM (busybox tools) with no network card; `shell` runs inside it, \
-         `web.fetch` runs outside it, limited to your allowed domains. The VM is discarded \
-         after the run; your workspace and history remain."
-            .to_owned()
-    } else {
-        format!(
-            "the owner's computer ({}), as the owner. Beyond your workspace you can only \
-             use what the owner granted on this machine.",
-            std::env::consts::OS
-        )
-    };
+    let body_fact: String;
     let mut available = Vec::new();
     // Kept alive for the whole run; a VM is thrown away when it drops.
     let _vm: Option<std::sync::Arc<habitat_bodies::VmBody>>;
+    let _proxy: Option<habitat_broker::Proxy>;
     if kind == "vm" {
+        // Network for the VM: only through the broker, only if the agent has
+        // allowed domains or granted secrets.
+        let agent_id = history.manifest()?.agent_id.0;
+        let registry = Secrets::open(&secrets_path(root))?;
+        let mut secrets = Vec::new();
+        for name in Grants::open(&grants_path(root))?.secrets_of(&agent_id) {
+            match registry.get(&name) {
+                Some(spec) => match spec.value() {
+                    Some(value) => secrets.push(habitat_broker::Secret {
+                        name,
+                        value,
+                        domains: spec.domains.clone(),
+                    }),
+                    None => eprintln!(
+                        "note: secret `{name}` has no value here ({} is not set); the agent will run without it.",
+                        spec.source.0.trim_start_matches("secret://env/")
+                    ),
+                },
+                None => eprintln!(
+                    "note: secret `{name}` is granted but not in this machine's registry (`habitat secret set`)."
+                ),
+            }
+        }
+        let any_domain = domains.iter().any(|d| d == "*");
+        let mut reachable: Vec<String> = domains.iter().filter(|d| *d != "*").cloned().collect();
+        for secret in &secrets {
+            for d in &secret.domains {
+                if !reachable.contains(d) {
+                    reachable.push(d.clone());
+                }
+            }
+        }
+        _proxy = if any_domain || !reachable.is_empty() {
+            let policy = if any_domain {
+                EgressPolicy::any()
+            } else {
+                EgressPolicy::allow(reachable.clone())
+            };
+            let mut config = habitat_broker::ProxyConfig::new(policy);
+            config.log = Some(history.dir().join("egress.jsonl"));
+            config.secrets = secrets.clone();
+            Some(habitat_broker::Proxy::start(config)?)
+        } else {
+            None
+        };
+        let network = match &_proxy {
+            None => "no network: commands inside it cannot reach any host".to_owned(),
+            Some(_) => {
+                let to = if any_domain {
+                    "any domain".to_owned()
+                } else {
+                    reachable.join(", ")
+                };
+                let mut text = format!(
+                    "network only through a proxy at http://{} (HTTP_PROXY and HTTPS_PROXY are set), \
+                     to {to}; other hosts are refused and every request is logged",
+                    habitat_bodies::netmux::GUEST_PROXY
+                );
+                if !secrets.is_empty() {
+                    let list: Vec<String> = secrets
+                        .iter()
+                        .map(|s| format!("`{}` ({})", s.name, s.domains.join(", ")))
+                        .collect();
+                    text.push_str(&format!(
+                        ". Secrets you can use without seeing them: {}. Write `{{{{secret:NAME}}}}` \
+                         in a request header and send the request to http://HOST/... (plain http, \
+                         through the proxy); the proxy fills in the value and sends it over HTTPS",
+                        list.join(", ")
+                    ));
+                }
+                text
+            }
+        };
+        body_fact = format!(
+            "your own Linux VM (busybox tools) with {network}. `shell` runs inside it; \
+             `web.fetch` runs outside it, limited to your allowed domains. The VM is discarded \
+             after the run; your workspace and history remain."
+        );
         let images = images_dir(root);
         if habitat_bodies::image::ensure(&images, |m| println!("{m}"))?
             == habitat_bodies::image::ImageState::Downloaded
@@ -1014,10 +1178,17 @@ fn run_agent(
         let config = habitat_bodies::VmConfig::find(&images, history.dir()).map_err(|e| {
             format!("{e}\nTo run on this computer instead, as you: habitat run {name} --body host")
         })?;
+        let mut config = config;
+        config.network = _proxy.as_ref().map(habitat_broker::Proxy::port);
         println!(
-            "Starting a VM ({}, {} MiB, no network card)...",
+            "Starting a VM ({}, {} MiB, {})...",
             config.accel.name(),
-            config.memory_mib
+            config.memory_mib,
+            if config.network.is_some() {
+                "network through the broker"
+            } else {
+                "no network"
+            }
         );
         let mut vm = habitat_bodies::VmBody::new(config, &workspace);
         habitat_bodies::Body::start(&mut vm)?;
@@ -1031,6 +1202,12 @@ fn run_agent(
         }) as Box<dyn tools::Tool>);
     } else {
         _vm = None;
+        _proxy = None;
+        body_fact = format!(
+            "the owner's computer ({}), as the owner. Beyond your workspace you can only \
+             use what the owner granted on this machine.",
+            std::env::consts::OS
+        );
         // On the host, the agent reaches beyond its workspace only with grants.
         let access = habitat_runtime::host_tools::HostAccess {
             agent_id: history.manifest()?.agent_id.0,
@@ -1400,6 +1577,11 @@ fn images_dir(root: &std::path::Path) -> PathBuf {
     root.parent().unwrap_or(root).join("images").join("x86_64")
 }
 
+/// The secret registry: `secrets.json` in the Habitat home.
+fn secrets_path(root: &std::path::Path) -> PathBuf {
+    root.parent().unwrap_or(root).join("secrets.json")
+}
+
 /// Grants on this machine: `grants.json` in the Habitat home, next to `agents`.
 fn grants_path(root: &std::path::Path) -> PathBuf {
     root.parent().unwrap_or(root).join("grants.json")
@@ -1417,6 +1599,7 @@ fn permissions(
     browser: bool,
     read: &[PathBuf],
     write: &[PathBuf],
+    secrets: &[String],
 ) -> Result<Vec<Permission>, Box<dyn Error>> {
     let mut list = Vec::new();
     if shell {
@@ -1430,6 +1613,9 @@ fn permissions(
     }
     for dir in write {
         list.push(Permission::folder(dir, true)?);
+    }
+    for name in secrets {
+        list.push(Permission::Secret { name: name.clone() });
     }
     Ok(list)
 }
@@ -1666,6 +1852,68 @@ mod tests {
     }
 
     #[test]
+    fn secrets_are_registered_then_granted_by_name() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("agents");
+        let run = |command: Command| execute(command, &root);
+        assert_eq!(
+            run(Command::Create {
+                name: Some("gh".into()),
+                from: None,
+                goal: Some("g".into()),
+                done: Some("d".into()),
+                budget: Some(1.0),
+                ttl_days: None,
+                mind: None,
+            })
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
+        let grant = || Command::Grant {
+            name: "gh".into(),
+            shell: false,
+            browser: false,
+            read: Vec::new(),
+            write: Vec::new(),
+            secret: vec!["github".into()],
+        };
+        let err = run(grant()).unwrap_err();
+        assert!(
+            err.to_string().contains("habitat secret set github"),
+            "{err}"
+        );
+        assert_eq!(
+            run(Command::Secret {
+                action: SecretAction::Set {
+                    name: "github".into(),
+                    env: "HABITAT_TEST_NO_SUCH_VAR".into(),
+                    domains: vec!["api.github.com".into()],
+                },
+            })
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(run(grant()).unwrap(), ExitCode::SUCCESS);
+        let id = History::open(&root, "gh")
+            .unwrap()
+            .manifest()
+            .unwrap()
+            .agent_id
+            .0;
+        let grants = Grants::open(&home.path().join("grants.json")).unwrap();
+        assert_eq!(grants.secrets_of(&id), ["github"]);
+        let text = std::fs::read_to_string(home.path().join("secrets.json")).unwrap();
+        assert!(text.contains("secret://env/HABITAT_TEST_NO_SUCH_VAR"));
+        assert_eq!(
+            run(Command::Secret {
+                action: SecretAction::List,
+            })
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[test]
     fn grants_are_given_shown_and_dropped_on_move() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("agents");
@@ -1691,6 +1939,7 @@ mod tests {
             browser: false,
             read,
             write: Vec::new(),
+            secret: Vec::new(),
         };
         assert!(run(grant(false, Vec::new())).is_err(), "nothing to grant");
         assert!(run(grant(false, vec![home.path().join("missing")])).is_err());
@@ -1715,6 +1964,7 @@ mod tests {
                 browser: false,
                 read: Vec::new(),
                 write: Vec::new(),
+                secret: Vec::new(),
             })
             .unwrap(),
             ExitCode::SUCCESS
